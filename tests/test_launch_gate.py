@@ -159,9 +159,9 @@ def test_every_directory_taking_writer_is_guarded():
         for name in _dir_taking_writers(module):
             assert (module_name, name) in GUARDED_WRITERS, (
                 f"{module_name}.{name} takes a directory but is not in "
-                "conftest's GUARDED_WRITERS — add it there (and to "
-                "FUNCTIONS_VIA_CFG below), or a test calling it with the "
-                "real ~/.bridge will write there silently"
+                "conftest's GUARDED_WRITERS — add it there, or a test "
+                "calling it with the real ~/.bridge will write there "
+                "silently"
             )
 
 
