@@ -1663,10 +1663,15 @@ def test_every_new_control_is_labelled_and_none_leaves_the_tab_order(launch_app)
     # `<main id="main" tabindex="-1">` is the one deliberate exception: it is
     # the skip link's landmark target, not a control, and WCAG's own
     # technique for a programmatically-focusable landmark (SCR29) is to give
-    # it tabindex="-1" rather than pull it into the tab order. Every OTHER
-    # tabindex="-1" would still be a control silently pulled out of the flow.
-    assert html.count('tabindex="-1"') == 1
+    # it tabindex="-1" rather than pull it into the tab order. The continuation
+    # panel's `data-handoff-focus-fallback` (tabindex="-1") is the same
+    # technique for the same reason: it is the landmark launch.js's dismiss
+    # handlers move focus to before hiding the clicked button, never a tab
+    # stop. Every OTHER tabindex="-1" would still be a control silently pulled
+    # out of the flow, so the count is exactly two and both are named.
+    assert html.count('tabindex="-1"') == 2
     assert '<main id="main" tabindex="-1">' in html
+    assert html.count("data-handoff-focus-fallback") == 1
     labelled = set(re.findall(r'<label[^>]*\sfor="([^"]+)"', html))
     fields = re.findall(r"<(?:select|textarea)\b[^>]*>", html)
     # Three launch-band selects and the handoff's own prompt field, plus

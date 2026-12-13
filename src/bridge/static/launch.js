@@ -354,6 +354,22 @@ function hideDismissedHandoff(id, button) {
   if (control) control.hidden = true;
 }
 
+// Where focus goes when a dismiss hides the very button that had it
+// (WCAG 2.4.3): the continuation panel itself (`_workspace_current.html`'s
+// `[data-handoff-focus-fallback]`, rendered `tabindex="-1"` for exactly this)
+// -- the one node here that outlives every handoff row, the same fallback
+// schedule.js's `focusScheduledSection` uses for its section. A dismissed
+// row's own status span cannot hold focus: `hideDismissedHandoff` hides the
+// row in the same tick, taking it out of the accessibility tree again. Both
+// handlers call this on the success path BEFORE the hide (the bulk handler
+// exactly once, not per row): hiding the focused button without it drops
+// focus to <body> and a keyboard user loses their place, even though the
+// "✓ Dismissed" announcement still lands.
+function focusHandoffsSection() {
+  const panel = document.querySelector("[data-handoff-focus-fallback]");
+  if (panel) panel.focus();
+}
+
 // The empty-state is only true once every queued handoff is gone -- a sibling
 // handoff still showing means "no queued handoff" would be a lie.
 // `:not([hidden])` is left out of the selector itself (the mini-DOM harness
@@ -391,6 +407,12 @@ document.addEventListener("click", async (event) => {
   button.disabled = true;
   try {
     await dismissHandoff(id);
+    // Before the hide, not after: focus is on this button, and disabling and
+    // hiding a focused control each drop focus to <body> in every browser --
+    // so the surviving panel must already hold it when the row goes
+    // (WCAG 2.4.3). The status span is untouched, so "✓ Dismissed" still
+    // announces exactly as before.
+    focusHandoffsSection();
     hideDismissedHandoff(id, button);
     revealEmptyStateIfNothingLeft();
     announce(key, "✓ Dismissed");
@@ -435,10 +457,17 @@ document.addEventListener("click", async (event) => {
   }));
 
   const dismissed = results.filter((id) => id !== null);
+  const failed = ids.length - dismissed.length;
+  if (failed === 0) {
+    // Once, before any hide -- not per row: focus is on this button, and
+    // disabling/hiding the focused control drops focus to <body> (WCAG
+    // 2.4.3). On a partial failure the button stays, so focus stays too and
+    // the remainder can be retried from where the user already is.
+    focusHandoffsSection();
+  }
   dismissed.forEach((id) => hideDismissedHandoff(id));
   revealEmptyStateIfNothingLeft();
 
-  const failed = ids.length - dismissed.length;
   if (failed === 0) {
     button.hidden = true;
     announce(key, `✓ Dismissed ${dismissed.length}`);

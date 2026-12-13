@@ -420,7 +420,11 @@ function band(id) {
   };
 }
 function dismissButton(id) {
-  const self = { getAttribute: () => id, disabled: false, hidden: false, closest: (sel) => (sel === "[data-handoff-dismiss]" ? self : null) };
+  const self = {
+    getAttribute: () => id, disabled: false, hidden: false,
+    focused: false,
+    closest: (sel) => (sel === "[data-handoff-dismiss]" ? self : null),
+  };
   return self;
 }
 function status() { return { textContent: "" }; }
@@ -435,6 +439,16 @@ const buttonH2 = dismissButton("h2");
 const statusH1 = status();
 const statusH2 = status();
 const empty = { hidden: true };
+// The surviving panel `focusHandoffsSection` lands on (WCAG 2.4.3). `focused`
+// plus the event order mirror the schedule.js focus harnesses' recording: a
+// focus() that lands after the button it rescues is hidden cannot pass for
+// one that landed before it.
+const events = [];
+const fallbackPanel = {
+  focused: false,
+  focus() { this.focused = true; events.push("focus"); },
+};
+buttonH1.focused = false;
 
 const nodes = {
   '[data-handoff-section="h1"]': sectionH1,
@@ -444,6 +458,7 @@ const nodes = {
   '[data-handoff-dismiss-status="h1"]': statusH1,
   '[data-handoff-dismiss-status="h2"]': statusH2,
   "[data-handoff-empty]": empty,
+  "[data-handoff-focus-fallback]": fallbackPanel,
 };
 const sections = { h1: sectionH1, h2: sectionH2 };
 
@@ -491,6 +506,9 @@ function snapshot() {
     emptyHidden: empty.hidden,
     reloadCalled,
     hrefAssigned,
+    panelFocused: fallbackPanel.focused,
+    events: events.slice(),
+    buttonH1Focused: buttonH1.focused,
   };
 }
 
@@ -580,6 +598,21 @@ def test_dismissing_every_queued_handoff_reveals_the_empty_state(tmp_path):
     assert after_h2["sectionH1Hidden"] is True
     assert after_h2["sectionH2Hidden"] is True
     assert after_h2["emptyHidden"] is False
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_successful_dismiss_hands_focus_to_the_surviving_panel(tmp_path):
+    """WCAG 2.4.3: the clicked Dismiss button is hidden in the same tick, so
+    focus has to be on the section that outlives every row BEFORE the hide --
+    hiding the focused button without it drops focus to <body> and a keyboard
+    user loses their place. Mirrors schedule.js's `focusScheduledSection`
+    fallback for its own rows."""
+    result = _run_dismiss_harness(tmp_path)
+    after_h1 = result["afterH1"]
+    assert after_h1["panelFocused"] is True
+    assert after_h1["events"] == ["focus"]
+    assert after_h1["buttonH1Focused"] is False
+    assert after_h1["buttonH1Hidden"] is True
 
 
 # --- Task 6 fix round 1: dismiss binds per stacked handoff too -------------
@@ -4748,6 +4781,14 @@ const bands = { h1: node(), h2: node(), h3: node() };
 const rowButtons = { h1: node(), h2: node(), h3: node() };
 const bulkStatus = status();
 const empty = { hidden: true };
+// The surviving panel `focusHandoffsSection` lands on (WCAG 2.4.3), recording
+// focus() like the schedule.js harnesses do -- and counting it, so a per-row
+// focus loop cannot pass for the single move the bulk handler owes.
+let focusCalls = 0;
+const fallbackPanel = {
+  focused: false,
+  focus() { this.focused = true; focusCalls += 1; },
+};
 const bulkButton = {
   disabled: false,
   hidden: false,
@@ -4761,7 +4802,8 @@ const bulkButton = {
 };
 
 const nodes = { "[data-handoff-empty]": empty,
-                '[data-handoff-dismiss-all-status="42"]': bulkStatus };
+                '[data-handoff-dismiss-all-status="42"]': bulkStatus,
+                "[data-handoff-focus-fallback]": fallbackPanel };
 for (const id of ["h1", "h2", "h3"]) {
   nodes[`[data-handoff-section="${id}"]`] = sections[id];
   nodes[`[data-launch-handoff="${id}"]`] = bands[id];
@@ -4807,6 +4849,8 @@ Promise.all(clickHandlers.map((fn) => fn({ target: bulkButton }))).then(() => {
     bulkDisabled: bulkButton.disabled,
     emptyHidden: empty.hidden,
     reloadCalled,
+    panelFocused: fallbackPanel.focused,
+    focusCalls,
   }));
 });
 """
@@ -4880,6 +4924,30 @@ def test_dismiss_all_reports_nothing_dismissed_when_every_patch_is_refused(
     assert got["emptyHidden"] is True
     assert "0 of 3" in got["status"]
     assert got["bulkHidden"] is False
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_dismiss_all_moves_focus_once_to_the_surviving_panel(tmp_path):
+    """WCAG 2.4.3: on full success the bulk button itself is hidden, so focus
+    moves to the section that outlives every row -- exactly once, before the
+    hides, not once per row."""
+    got = _run_bulk_dismiss(tmp_path)
+
+    assert got["panelFocused"] is True
+    assert got["focusCalls"] == 1
+    assert got["bulkHidden"] is True
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_partial_bulk_dismiss_keeps_focus_on_the_surviving_button(tmp_path):
+    """On a partial failure the bulk button stays so the remainder can be
+    retried -- focus must stay with it rather than jumping to the panel."""
+    got = _run_bulk_dismiss(tmp_path, fail_ids=["h2"])
+
+    assert got["panelFocused"] is False
+    assert got["focusCalls"] == 0
+    assert got["bulkHidden"] is False
+    assert got["bulkDisabled"] is False
 
 
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
