@@ -93,8 +93,17 @@ def _fire_claimed_job(store: Store, cfg: Config, row, launch_fn: LaunchFn):
     a handoff's summary stands in for `LaunchIn.title` in `post_launch`, and
     falls back to the same `launcher.default_title` call with the same
     arguments, so a scheduled and a manual launch title identically.
+
+    Returns `(final_row, note)`: the stored row, plus the launch's `note`
+    (`None` unless the fire produced one -- above all the failed
+    handoff-status journal, where consumption reached the database but not
+    the journal). The note travels only here, never onto the row: the
+    interactive routes put it in the response body for the panel to
+    announce, and the background scheduler discards it after the log line
+    below, which remains its only surface.
     """
     id = row["id"]
+    note = None
     # The claim record is what stops a duplicate launch. `claim_specific` has no
     # `scheduled_for` guard, so run-now can claim a job scheduled for tomorrow;
     # without this record a database lost mid-launch replays that job as
@@ -113,7 +122,7 @@ def _fire_claimed_job(store: Store, cfg: Config, row, launch_fn: LaunchFn):
         # or the scheduler's own next tick past its time) can claim it again.
         log.exception("failed to journal claim of scheduled run %r", id)
         store.unclaim(id)
-        return store.get_scheduled_run(id)
+        return store.get_scheduled_run(id), note
     effective_path = store.alias_map().get(row["project_path"], row["project_path"])
     title = row["summary"] or launcher.default_title(
         row["summary"], display_name(effective_path)
@@ -146,15 +155,17 @@ def _fire_claimed_job(store: Store, cfg: Config, row, launch_fn: LaunchFn):
         )
         store.finish_scheduled_run(id, status="indeterminate", error=str(exc))
     else:
-        if result.note:
-            # No caller sees this result: run-now's route returns the row,
-            # and the scheduler discards it entirely. A note -- above all a
-            # failed status journal, where the handoff was consumed in the
-            # database but the journal never heard of it -- would otherwise
-            # vanish here and the run would look cleanly durable. The log is
-            # the only surface a scheduled fire has, so say it there.
+        note = result.note
+        if note:
+            # The scheduler discards this return entirely, so for that caller
+            # the log is the only surface a note has -- above all a failed
+            # status journal, where the handoff was consumed in the database
+            # but the journal never heard of it. The interactive routes
+            # additionally carry the note in the response body (see the
+            # docstring's return contract); say it here as well, because the
+            # log is the one place every caller, human or not, can see it.
             log.warning(
-                "scheduled run %r started with a note: %s", id, result.note
+                "scheduled run %r started with a note: %s", id, note
             )
         if result.outcome == "started":
             store.finish_scheduled_run(
@@ -176,4 +187,4 @@ def _fire_claimed_job(store: Store, cfg: Config, row, launch_fn: LaunchFn):
             )
         except OSError:
             log.exception("failed to journal terminal status of %r", id)
-    return final
+    return final, note

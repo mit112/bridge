@@ -230,6 +230,10 @@ def test_the_command_file_documents_the_quoted_heredoc_and_stdin(live_server=Non
     )
     assert '--summary "$summary"' in template
     assert "spooled to" in md, "the command must state that a spool message is success"
+    assert "not saved durably" in md, (
+        "the command must state the unjournalled-but-queued message: without "
+        "it `/handoff` reads an exit-0 capture as plainly done"
+    )
     assert "${closes:+" in template, (
         "the thread flags must stay conditional: a session nobody launched has "
         "no origin, and `--closes ''` would post a link to nothing"

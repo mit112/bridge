@@ -3306,7 +3306,7 @@ globalThis.document = {
 
 globalThis.fetch = async () => ({
   ok: true, status: 200,
-  json: async () => ({ id: "sched-7", status: STATUS, error: "spawn boom" }),
+  json: async () => ({ id: "sched-7", status: STATUS, error: "spawn boom", note: NOTE }),
 });
 
 const fs = require("fs");
@@ -3336,10 +3336,11 @@ clickHandler({ target: runNowButton }).then(() => {
 """
 
 
-def _run_settle(tmp_path, status: str) -> dict:
+def _run_settle(tmp_path, status: str, note=None) -> dict:
     return _run_node(
         tmp_path, "schedule_settle.js",
-        SETTLE_HARNESS.replace("STATUS", json.dumps(status)), SCHEDULE_JS,
+        SETTLE_HARNESS.replace("STATUS", json.dumps(status))
+                       .replace("NOTE", json.dumps(note)), SCHEDULE_JS,
     )
 
 
@@ -3364,6 +3365,25 @@ def test_run_now_restates_the_row_and_drops_the_pending_only_controls(tmp_path):
 
 
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_fired_run_now_with_a_note_announces_the_warning(tmp_path):
+    """A `note` on a fired run-now -- above all a failed handoff-status
+    journal, where consumption reached the database but not the journal and
+    a database loss would resurrect the prompt as queued -- must not
+    collapse into a plain "✓ Launched": that claims a durability the write
+    never achieved, exactly as launch.js's note branch warns. The row is
+    still settled as fired and focus still lands on the section; only the
+    announcement changes."""
+    note = ("status journal failed: OSError('disk full'); the consumed status "
+            "was NOT journalled")
+    got = _run_settle(tmp_path, "fired", note)
+    assert got["rowStatus"].startswith("⚠ Launched — but:")
+    assert "status journal failed" in got["rowStatus"]
+    assert "NOT journalled" in got["rowStatus"]
+    assert not got["rowStatus"].startswith("✓")
+    assert got["state"] == "fired"
+    assert got["summaryFocused"] is True
+
+
 def test_a_fired_run_now_hands_focus_to_the_section_it_leaves_behind(tmp_path):
     """The clicked button was just removed. Nothing replaced it on a `fired`
     row, so focus has to land somewhere that outlives the row rather than
@@ -3574,6 +3594,24 @@ def test_a_fired_retry_hands_focus_on_before_removing_the_clicked_button(tmp_pat
     """The other removal in the same handler: the retry fired, so the control
     goes -- with the same focus obligation."""
     got = _run_retry(tmp_path, {"id": "sched-6", "status": "fired"})
+    assert got["events"] == ["focus", "remove"]
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_fired_retry_with_a_note_announces_the_warning(tmp_path):
+    """The retry twin of the run-now note case: a `note` on a fired retry
+    must announce the warning instead of a plain "✓ Retried" -- same
+    unjournalled-consumption hole, same resurrection risk, through the other
+    interactive door -- while the button removal and focus handoff stay
+    exactly as the clean fired retry's."""
+    note = ("status journal failed: OSError('disk full'); the consumed status "
+            "was NOT journalled")
+    got = _run_retry(tmp_path, {"id": "sched-6", "status": "fired", "note": note})
+    assert got["rowStatus"].startswith("⚠ Retried — but:")
+    assert "status journal failed" in got["rowStatus"]
+    assert "NOT journalled" in got["rowStatus"]
+    assert not got["rowStatus"].startswith("✓")
+    assert got["buttonRemoved"] is True
     assert got["events"] == ["focus", "remove"]
 
 

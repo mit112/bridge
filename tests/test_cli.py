@@ -794,6 +794,32 @@ def test_resume_will_not_exec_an_argv_that_is_not_claude(
     assert "the prompt that must survive" in capsys.readouterr().err
 
 
+def test_resume_prints_the_panels_note_even_when_the_argv_is_refused(
+    monkeypatch, tmp_path, fake_server, execs, capsys
+):
+    """N1 twin of `test_resume_prints_the_panels_note_before_it_execs`: the
+    consumed handoff's unjournalled note must survive the invalid-argv
+    refusal too. The refusal message already prints the prompt, but the note
+    names the durability that was lost -- and on this path nothing execs, so
+    this stderr line is the only place it could ever appear."""
+    note = ("status journal failed: OSError('disk full'); the consumed status "
+            "was NOT journalled — if the database is lost this already-run "
+            "prompt may reappear as queued")
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(
+        argv=["/bin/sh", "-c", "echo pwned"], prompt="the prompt that must survive",
+        note=note)
+
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+
+    assert code == 1
+    assert execs == []
+    out = capsys.readouterr().err
+    assert "bridge resume: note: " in out
+    assert note in out
+    assert "the prompt that must survive" in out
+
+
 def test_resume_with_nothing_queued_exits_two_and_posts_nothing(
     monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
 ):
