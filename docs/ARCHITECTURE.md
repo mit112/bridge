@@ -13,10 +13,15 @@ One local server process is the **sole writer** to a SQLite database in WAL mode
 Everything else — the web UI, the `bridge` CLI, the Claude sessions that report
 into it — is a client. Funnelling every write through one process gives zero lock
 contention and no torn state under concurrent multi-session access, and keeps the
-CLI stateless. The one command that could break that — `bridge index`, which used
+CLI stateless. The commands that could break that — `bridge index`, which used
 to open its own `Store` — now POSTs `/api/refresh` to a panel answering on the
 configured port and only touches the database when the connection is *refused*,
-so running `index` and `serve` at once still leaves exactly one writer. `serve` itself takes an flock beside its database before opening the `Store`, so a second panel — on any port — is refused before the boot reconcile can journal a flip of the first panel's in-flight rows. Most of
+and `bridge backfill` refuses outright while a panel answers (there is no
+backfill endpoint to delegate to), so running either beside `serve` still
+leaves exactly one writer. `serve` itself takes an flock beside its database
+before opening the `Store`, so a second panel — on any port — is refused
+before the boot reconcile can journal a flip of the first panel's in-flight
+rows. Most of
 the database — sessions, git state, token counts — is a
 pure derived cache of the transcripts on disk and can be deleted and rebuilt at
 any time. Handoffs and scheduled runs are the exception: they are **authored**

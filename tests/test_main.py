@@ -646,3 +646,81 @@ def test_serve_releases_the_lock_when_it_exits(serve_cfg, tmp_path):
     entry._release_serve_lock(fd)
 
 
+# --- `bridge backfill` must never become a second writer either -------------
+#
+# `backfill.run` journals each handoff and then ingests it through the
+# Store; there is no spool-only slice to leave running, and the panel has
+# no backfill endpoint. While a panel answers, backfill refuses with
+# guidance; only a refused connection (provably nothing listening) allows
+# the local Store path. Same fail-closed rule as `index`.
+
+
+def _answering_panel(monkeypatch):
+    """A stub HTTP server on an ephemeral port, pointed at by BRIDGE_PORT."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    monkeypatch.setenv("BRIDGE_PORT", str(server.server_address[1]))
+    return server
+
+
+def test_backfill_does_not_open_the_database_while_a_panel_answers(
+    tmp_path, monkeypatch, capsys
+):
+    server = _answering_panel(monkeypatch)
+    db = tmp_path / "never-opened.db"
+    try:
+        code = main(["backfill", "--db", str(db),
+                     "--spool-dir", str(tmp_path / "spool")])
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert code == 2
+    assert not db.exists(), "backfill opened the database despite a live panel"
+    assert "stop the panel" in capsys.readouterr().err
+
+
+def test_backfill_still_runs_locally_when_no_panel_answers(tmp_path, monkeypatch):
+    monkeypatch.setenv("BRIDGE_PORT", str(closed_port()))
+    db = tmp_path / "local.db"
+    code = main(["backfill", "--db", str(db),
+                 "--spool-dir", str(tmp_path / "spool"),
+                 "--projects-dir", str(tmp_path / "projects")])
+    assert code == 0
+    assert db.exists(), "backfill must open the database when nothing is serving"
+
+
+def test_backfill_fails_closed_when_the_panel_port_does_not_answer_cleanly(
+    tmp_path, monkeypatch, capsys
+):
+    """A timeout reads as 'unknown', not 'down': opening the database anyway
+    is precisely the second writer this exists to prevent."""
+    import urllib.error
+
+    from bridge import __main__ as entry
+
+    def boom(*a, **kw):
+        raise urllib.error.URLError(TimeoutError("timed out"))
+
+    monkeypatch.setattr(entry.urllib.request, "urlopen", boom)
+    monkeypatch.setenv("BRIDGE_PORT", str(closed_port()))
+    db = tmp_path / "never-opened.db"
+
+    code = main(["backfill", "--db", str(db),
+                 "--spool-dir", str(tmp_path / "spool")])
+
+    assert code == 2
+    assert not db.exists(), "backfill opened the database on an unclean probe"
+    assert "second writer" in capsys.readouterr().err
