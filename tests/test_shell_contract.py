@@ -14,9 +14,50 @@ import pytest
 STATIC = Path(__file__).resolve().parent.parent / "src" / "bridge" / "static"
 TEMPLATES = Path(__file__).resolve().parent.parent / "src" / "bridge" / "templates"
 
-PAGE_SCRIPTS = ["shell.js", "copy.js", "launch.js", "schedule.js",
-                "live.js", "projects.js", "settings.js", "router.js",
-                "liverefresh.js"]
+# Derived from the directory, not hand-listed: the old 9-entry literal
+# silently omitted morph.js and update.js, so the module-scope-capture and
+# selector-parse checks below never ran on them. `shell.js`/`router.js` are
+# the registry itself, not page scripts — they stay named exclusions, and
+# the test below asserts the excluded set is still exactly those two, so a
+# new file cannot drift out of coverage unnoticed.
+SHELL_EXCLUSIONS = frozenset({"router.js", "shell.js"})
+
+PAGE_SCRIPTS = sorted(
+    p.name for p in STATIC.glob("*.js") if p.name not in SHELL_EXCLUSIONS
+)
+
+def test_derived_page_scripts_cover_every_js_file_except_the_shell():
+    """The derivation above is only worth having if it cannot drift: every
+    .js file in static/ is either in PAGE_SCRIPTS or is one of the two named
+    shell exclusions. Adding a file updates PAGE_SCRIPTS automatically;
+    adding an exclusion requires changing SHELL_EXCLUSIONS *and* this
+    assertion, which is what makes the next morph.js-shaped omission loud."""
+    on_disk = {p.name for p in STATIC.glob("*.js")}
+    assert set(PAGE_SCRIPTS) == on_disk - SHELL_EXCLUSIONS, (
+        f"PAGE_SCRIPTS drifted from static/: covered={sorted(PAGE_SCRIPTS)}, "
+        f"on disk={sorted(on_disk)}, exclusions={sorted(SHELL_EXCLUSIONS)}. "
+        "Either the derivation is wrong or a new shell file needs naming in "
+        "SHELL_EXCLUSIONS deliberately."
+    )
+    assert SHELL_EXCLUSIONS == {"router.js", "shell.js"}, (
+        "the shell exclusions changed — router.js/shell.js are the registry "
+        "itself; any other file added here stops being checked for "
+        "module-scope capture and selector parseability"
+    )
+    assert {"morph.js", "update.js"} <= set(PAGE_SCRIPTS), (
+        "morph.js/update.js must be in the derived set — they were the "
+        "omission this derivation exists to prevent"
+    )
+
+
+# update.js captures its banner nodes at module scope DELIBERATELY: the
+# banner is server-rendered in the persistent shell, OUTSIDE .shell__body,
+# so no swap ever detaches it — the same reason shell.js's own
+# document.documentElement capture is safe. It is the one named exemption
+# from the module-scope-capture rule; everything else in PAGE_SCRIPTS is
+# checked.
+CAPTURE_EXEMPTIONS = frozenset({"update.js"})
+
 
 def source(name: str) -> str:
     """Source with comments stripped.
@@ -71,6 +112,12 @@ def test_no_module_scope_dom_capture(name):
     """
     if not (STATIC / name).exists():
         pytest.skip("router.js lands in task 9")
+    if name in CAPTURE_EXEMPTIONS:
+        pytest.skip(
+            f"{name} captures shell-chrome nodes outside .shell__body by "
+            "design (see CAPTURE_EXEMPTIONS); the exemption is named so a "
+            "page script cannot quietly join it"
+        )
     text = source(name)
 
     dom_lookup = r"document\.(?:querySelector|querySelectorAll|getElementById)\b"
