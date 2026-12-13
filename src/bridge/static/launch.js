@@ -30,6 +30,115 @@ window.bridgeLaunchBody = function bridgeLaunchBody(id, projectPath) {
   };
 };
 
+// The park/block select's saves, sequenced like prompt saves below: only the
+// most recently ISSUED change may apply its result (a re-render or a revert).
+// The control is also disabled during flight, so a second pick cannot even
+// start -- the seq guard is the belt to that braces, for a change event the
+// disable raced anyway.
+const kindSaveSeq = new WeakMap();
+
+const KIND_LABELS = { next: "Next", blocked: "Blocked on you", parked: "Parked" };
+
+// Cleared as each save starts, not only written when it ends: a live region
+// announces a CHANGE, so setting the same kind twice in a visit (park, then
+// park again from a later render) would set the identical sentence already
+// sitting there and be announced as nothing. The shell announcer is outside
+// .shell__body, so it outlives the swap this save triggers -- the one place
+// a re-render's message can land after the await the way projects.js does.
+const SHELL_ANNOUNCE = "[data-shell-announce]";
+
+async function saveKind(select) {
+  const handoffId = select.getAttribute("data-handoff-kind");
+  // Captured before the await: an in-flight morph or a revert must not
+  // rewrite what this request actually submitted.
+  const submitted = select.value;
+  const key = `[data-handoff-kind-status="${handoffId}"]`;
+  // Server truth for THIS request's row, read from the option the server
+  // rendered selected -- never from a client cache. This is what a refused
+  // PATCH reverts to, and what a no-change selection dedupes against.
+  const current = select.querySelector("option[selected]")?.value ?? submitted;
+
+  // A second pick while the first PATCH is still in flight: the control is
+  // disabled (browsers do not fire change on a disabled select), and this
+  // guard is what stops a synthetic or raced event from issuing a competing
+  // save whose response would re-render under the first. The seq is NOT
+  // bumped for an ignored pick -- bumping it would make the in-flight save
+  // "stale" and swallow its result.
+  if (select.disabled) return;
+  if (submitted === current) return;
+
+  // Sequenced only once this save is actually ISSUED: bumping before the
+  // guards above would make an ignored pick "newer" than the in-flight save
+  // and swallow its result (the exact bug the comment at :66-68 described
+  // and the code contradicted).
+  const seq = (kindSaveSeq.get(select) || 0) + 1;
+  kindSaveSeq.set(select, seq);
+  select.disabled = true;
+  try {
+    // No `credentials` option: `fetch` defaults to `same-origin`, so the
+    // session cookie the auth panel sets rides this PATCH by default --
+    // the same shape router.js's fragment fetch uses. Naming it would only
+    // risk drifting from that precedent.
+    const response = await fetch(`/api/handoff/${encodeURIComponent(handoffId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: submitted }),
+    });
+    if (!response.ok) {
+      const err = new Error(`HTTP ${response.status}`);
+      err.status = response.status;
+      throw err;
+    }
+    // Success re-renders in place through the router: the server owns the
+    // pill's wording and the overview ranking, so this handler never
+    // repaints them client-side (a colour-only repaint could disagree with
+    // the next server render). The swap detaches THIS node, so the result
+    // is announced into the shell announcer ([data-shell-announce], outside
+    // .shell__body -- it survives) AFTER the awaited navigate, and focus
+    // is handed to the re-rendered control rather than dropped on #main.
+    if (kindSaveSeq.get(select) !== seq) return;
+    announce(SHELL_ANNOUNCE, "");
+    if (!window.bridgeNavigate) {
+      // No router (progressive enhancement off): the pill stays stale until
+      // the next load, but the save DID land -- say so where the user is
+      // already looking rather than claiming a re-render that never ran.
+      announce(key, `✓ Kind set to ${KIND_LABELS[submitted] || submitted}`);
+    } else {
+      await window.bridgeNavigate(window.location.pathname + window.location.search, {
+        push: false,
+        focus: () => {
+          const next = document.querySelector(`[data-handoff-kind="${handoffId}"]`);
+          if (next) {
+            const opt = next.querySelector("option[selected]");
+            if (opt) next.value = opt.value;
+          }
+          return next;
+        },
+      });
+      announce(SHELL_ANNOUNCE, `✓ Kind set to ${KIND_LABELS[submitted] || submitted}`);
+    }
+  } catch (error) {
+    console.error("bridge: saving the handoff kind failed", error);
+    // Never optimistic: a refused PATCH reverts the select to the
+    // server-rendered value and says so in words on the kind's own status
+    // line. Only a 409 may claim "no longer queued" -- a network failure or
+    // a 500 never proved anything about the row, and saying it did would
+    // send the user chasing a dismissal that never happened. A stale
+    // save's failure must not clobber a newer pick's value either.
+    if (kindSaveSeq.get(select) === seq) {
+      select.value = current;
+      announce(key, error.status === 409
+        ? "⚠ Not changed — the handoff is no longer queued"
+        : "⚠ Not changed — try again");
+    }
+  } finally {
+    // The node may have been swapped away by the navigate above; setting a
+    // detached node's disabled flag is harmless and keeps this handler
+    // shaped like savePrompt's.
+    select.disabled = false;
+  }
+}
+
 // Tracks, per field, the sequence number of the most recently ISSUED save --
 // not the most recently RESOLVED one. `focusout` and the `onLeave` flush can
 // both fire a save for the same field, so two requests can be in flight at
@@ -152,6 +261,15 @@ function restoreHandoffDrafts() {
 document.addEventListener("focusout", (event) => {
   const field = event.target.closest("[data-prompt-handoff]");
   if (field) savePrompt(field);
+});
+
+// Park/block. `change` (not `input`): a select fires one change per pick,
+// and the value must be settled before it is submitted. Delegated from the
+// document like every other listener here, so a re-rendered control needs
+// no re-binding -- and nothing is captured at module scope.
+document.addEventListener("change", (event) => {
+  const select = event.target.closest("[data-handoff-kind]");
+  if (select) saveKind(select);
 });
 
 document.addEventListener("click", async (event) => {

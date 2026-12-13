@@ -50,9 +50,9 @@ NODE_TIMEOUT_S = 60
 
 
 def test_node_is_present_for_the_js_lane():
-    """220 tests collected across the 7 lane files, 206 of them gated on node
-    (203 gated defs: 140 here, 60 module-gated across the other five lane
-    files, 3 view-transition swaps), shell out to node and skip silently
+    """226 tests collected across the 7 lane files, 212 of them gated on node
+    (209 gated defs: 144 here, 60 module-gated across the other five lane
+    files, 3 view-transition swaps, 2 morph kind-select cases), shell out to node and skip silently
     without it; the only thing that ever turned that red was three ungated
     tests in test_view_transitions.py dying on an opaque TypeError from
     `subprocess.run([None, ...])`. This always-run test names the lane, so a
@@ -5335,6 +5335,284 @@ def test_a_partial_bulk_dismiss_keeps_focus_on_the_surviving_button(tmp_path):
     assert got["focusCalls"] == 0
     assert got["bulkHidden"] is False
     assert got["bulkDisabled"] is False
+
+
+# --- Panel park/block: the handoff kind control -----------------------------
+#
+# The real nested shape, not a facsimile: a keyed section (`data-key` +
+# `data-handoff-section`, label + textarea inside `details[data-live-preserve]`,
+# pill `span#handoff-<id>-state`, the kind control inside the section with its
+# own status sibling in `.handoff__actions` -- note the asymmetric keys,
+# `data-handoff-kind-status="h1"` raw id like dismiss, where copy keeps
+# `handoff-<id>`), and the shell announce node OUTSIDE `.shell__body` that a
+# re-render's message must land in (base.html:152). `getAttribute` only in the
+# production handler -- this harness's stub deliberately leaves `dataset` off
+# the select, so a handler reading `el.dataset.handoffKind` patches nothing
+# and fails loudly here instead of passing against a synced stub.
+#
+# fetch is overridden per scenario: the stub must answer 409 for the revert
+# test (the default always-ok stub would make "never optimistic-repaint"
+# vacuous), defer for the in-flight test, and a same-kind change must not
+# fetch at all.
+KIND_HARNESS = """
+globalThis.window = globalThis;
+const scenario = process.argv[3];
+let changeHandlers = [];
+let clickHandlers = [];
+
+function makeEl(tag, attrs) {
+  const el = {
+    tag, attrs: attrs || {}, children: [], parent: null,
+    value: "", disabled: false, options: [], _text: "",
+    get textContent() { return this._text; },
+    set textContent(v) { this._text = String(v); },
+    getAttribute(name) { return name in this.attrs ? this.attrs[name] : null; },
+    setAttribute(name, v) { this.attrs[name] = String(v); },
+    removeAttribute(name) { delete this.attrs[name]; },
+    hasAttribute(name) { return name in this.attrs; },
+    closest(sel) {
+      let node = this;
+      while (node) {
+        if (node._matches && node._matches(sel)) return node;
+        node = node.parent;
+      }
+      return null;
+    },
+    append(child) { child.parent = this; if (!child._matches) child._matches = matcherFor(child); this.children.push(child); },
+    querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = (n) => { for (const c of n.children) { if (c._matches && c._matches(sel)) out.push(c); walk(c); } };
+      walk(this);
+      return out;
+    },
+  };
+  el._matches = matcherFor(el);
+  return el;
+}
+function matcherFor(el) {
+  return (sel) => {
+    if (sel.startsWith("[data-")) {
+      const name = sel.slice(1, -1).split("=")[0];
+      const eq = sel.indexOf('="');
+      if (eq === -1) return name in el.attrs;
+      return el.attrs[name] === sel.slice(eq + 2, -2);
+    }
+    return false;
+  };
+}
+
+// Build the real nesting: shell announce (outside body region) + shell body
+// holding the continuation wrapper with section and actions as siblings.
+const announceNode = makeEl("div", { "data-shell-announce": "" });
+const mainNode = makeEl("main", { id: "main" });
+mainNode.focus = function (opts) { this._focused.preventScroll = opts && opts.preventScroll; mainFocused = true; };
+mainNode._focused = {};
+const bodyNode = makeEl("div", { class: "shell__body" });
+const panel = makeEl("section", { class: "continuation-panel", "data-handoff-focus-fallback": "" });
+const section = makeEl("section", {
+  class: "handoff", "data-key": "h1", "data-handoff-section": "h1",
+});
+const details = makeEl("details", { class: "handoff__edit", "data-live-preserve": "" });
+const textarea = makeEl("textarea", {
+  id: "handoff-h1", "data-prompt-handoff": "h1", "data-live-preserve": "",
+});
+textarea.value = "keep going";
+details.append(textarea);
+const pill = makeEl("span", { id: "handoff-h1-state", class: "pill continuation-status" });
+pill.textContent = "Ready";
+const kindSelect = makeEl("select", {
+  id: "handoff-h1-kind", "data-handoff-kind": "h1", "data-live-preserve": "",
+});
+kindSelect.value = "next";
+kindSelect.options = [
+  { value: "next", selected: true, getAttribute(n) { return n === "value" ? this.value : (n === "selected" ? "" : null); } },
+  { value: "blocked", getAttribute(n) { return n === "value" ? this.value : null; } },
+  { value: "parked", getAttribute(n) { return n === "value" ? this.value : null; } },
+];
+kindSelect.querySelector = (sel) => kindSelect.options.find((o) => o.selected) || null;
+const kindStatus = makeEl("span", {
+  class: "handoff__status", role: "status", "data-handoff-kind-status": "h1",
+});
+section.append(makeEl("div", { class: "handoff__top" }));
+section.children[0].append(pill);
+section.append(details);
+section.append(kindSelect);
+const actions = makeEl("div", { class: "handoff__actions" });
+actions.append(kindStatus);
+const root = makeEl("div", {});
+root.append(panel);
+panel.append(section);
+panel.append(actions);
+bodyNode.append(mainNode);
+mainNode.append(root);
+const docRoot = makeEl("#document", {});
+docRoot.append(announceNode);
+docRoot.append(bodyNode);
+
+let mainFocused = false;
+let navigateOpts = null;
+globalThis.document = {
+  addEventListener(type, fn) {
+    if (type === "change") changeHandlers.push(fn);
+    if (type === "click") clickHandlers.push(fn);
+  },
+  querySelector(sel) { return docRoot.querySelector(sel) || bodyNode.querySelector(sel) || null; },
+  querySelectorAll(sel) { return docRoot.querySelectorAll(sel); },
+  getElementById(id) { return docRoot.querySelector(`[id="${id}"]`) || bodyNode.querySelector(`[id="${id}"]`); },
+  createElement: (tag) => makeEl(tag, {}),
+  createRange: () => ({}),
+};
+globalThis.navigator = { clipboard: { writeText: async () => {} } };
+const fetchCalls = [];
+let resolveFetch = null;
+globalThis.fetch = async (url, init) => {
+  fetchCalls.push({ url, method: init.method, body: init.body });
+  if (scenario === "conflict") return { ok: false, status: 409, json: async () => ({ detail: "handoff is dismissed, not queued; only a queued handoff can be edited" }) };
+  if (scenario === "defer") return new Promise((resolve) => { resolveFetch = resolve; });
+  return { ok: true, status: 200, json: async () => ({}) };
+};
+globalThis.window.location = { pathname: "/project/1", search: "?tab=current", href: "http://localhost/project/1?tab=current" };
+globalThis.window.bridgeNavigate = async (href, opts) => {
+  navigateOpts = { href, push: opts.push, hasFocus: typeof opts.focus === "function" };
+  if (opts.focus) opts.focus();
+  return Promise.resolve();
+};
+const fs = require("fs");
+eval(fs.readFileSync(process.argv[2], "utf8"));
+
+function fireChange() {
+  const event = { target: kindSelect };
+  return Promise.all(changeHandlers.map((fn) => fn(event)));
+}
+function snapshot() {
+  return {
+    fetchCalls: fetchCalls.slice(),
+    selectValue: kindSelect.value,
+    kindStatus: kindStatus.textContent,
+    announce: announceNode.textContent,
+    navigate: navigateOpts,
+    mainFocused,
+    disabled: kindSelect.disabled,
+    pill: pill.textContent,
+  };
+}
+async function settle() {
+  // The delegated handler does not await saveKind (the focusout shape), so
+  // fireChange's own promise settles before saveKind's fetch -> navigate ->
+  // announce chain. A macrotask boundary lets every hop settle; asserting
+  // before it would read the in-flight state as the final one.
+  await new Promise((resolve) => setImmediate(resolve));
+  await Promise.resolve();
+}
+(async () => {
+  if (scenario === "success") {
+    kindSelect.value = "blocked";
+    await fireChange();
+    await settle();
+    console.log(JSON.stringify(snapshot()));
+  } else if (scenario === "noop") {
+    kindSelect.value = "next";
+    await fireChange();
+    await settle();
+    console.log(JSON.stringify(snapshot()));
+  } else if (scenario === "conflict") {
+    kindSelect.value = "parked";
+    await fireChange();
+    await settle();
+    console.log(JSON.stringify(snapshot()));
+  } else if (scenario === "defer") {
+    kindSelect.value = "blocked";
+    const pending = fireChange();
+    // The handler issues its fetch in the same tick it disables the control,
+    // so one microtask turn is enough for both to have happened. Without
+    // this await the snapshot races the handler and `resolveFetch` is not
+    // yet assigned -- a harness bug, not a handler property.
+    await Promise.resolve();
+    const during = snapshot();
+    kindSelect.value = "parked";
+    const second = fireChange();
+    resolveFetch({ ok: true, status: 200, json: async () => ({}) });
+    await Promise.all([pending, second]);
+    await settle();
+    console.log(JSON.stringify({ during, after: snapshot() }));
+  }
+})();
+"""
+
+def _run_kind_harness(tmp_path, scenario: str) -> dict:
+    harness = tmp_path / "kind_harness.js"
+    harness.write_text(KIND_HARNESS)
+    proc = subprocess.run(
+        [_node(), str(harness), str(LAUNCH_JS), scenario],
+        capture_output=True, text=True, timeout=NODE_TIMEOUT_S,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_kind_change_patches_the_kind_and_announces_into_the_shell(tmp_path):
+    got = _run_kind_harness(tmp_path, "success")
+
+    assert len(got["fetchCalls"]) == 1
+    call = got["fetchCalls"][0]
+    assert call["url"] == "/api/handoff/h1"
+    assert call["method"] == "PATCH"
+    assert json.loads(call["body"]) == {"kind": "blocked"}
+    # Re-render shape: the server owns the pill wording, so success goes
+    # through the router (push:false, focus handed back to the control)
+    # and the announcement lands in the shell node no swap detaches.
+    assert got["navigate"]["push"] is False
+    assert got["navigate"]["hasFocus"] is True
+    assert "blocked" in got["announce"].lower()
+    # `mainFocused` is deliberately NOT asserted: `hasFocus` above is the
+    # load-bearing half (the router hands focus to the callback's target,
+    # never #main -- router.js announceArrival). The stub's main-node focus
+    # flag would only re-prove the stub.
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_unchanged_kind_selection_sends_no_fetch(tmp_path):
+    got = _run_kind_harness(tmp_path, "noop")
+
+    assert got["fetchCalls"] == []
+    assert got["navigate"] is None
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_kind_patch_refused_with_409_reverts_the_select_and_says_why(tmp_path):
+    """A handoff dismissed in another tab: the PATCH 409s. The select must
+    go back to the value the server still holds -- never an optimistic
+    repaint of a kind the database never took -- and the failure must be
+    announced in words on the kind's own status line."""
+    got = _run_kind_harness(tmp_path, "conflict")
+
+    assert got["selectValue"] == "next"
+    assert got["kindStatus"].startswith("⚠")
+    assert "Not changed" in got["kindStatus"] or "not changed" in got["kindStatus"].lower()
+    assert got["navigate"] is None
+    assert got["pill"] == "Ready"
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_kind_change_disables_the_control_in_flight_and_ignores_a_second_pick(tmp_path):
+    """Issued-seq + disable during flight (savePrompt's shape): a second
+    change while the first PATCH is unsettled must not issue its own fetch --
+    the newer pick would race the older response's re-render."""
+    got = _run_kind_harness(tmp_path, "defer")
+
+    assert got["during"]["disabled"] is True
+    assert len(got["during"]["fetchCalls"]) == 1
+    assert len(got["after"]["fetchCalls"]) == 1
+    assert json.loads(got["after"]["fetchCalls"][0]["body"]) == {"kind": "blocked"}
+    # The result half, not just the race half: the ignored second pick must
+    # not have swallowed the first save's result handling -- the re-render
+    # ran and the shell announcer carries the landed kind. (Pre-fix, the
+    # seq bumped before the disabled guard, so the second pick made the
+    # first save "stale" and this announce stayed empty.)
+    assert got["after"]["navigate"] is not None
+    assert "Blocked on you" in got["after"]["announce"]
 
 
 @pytest.mark.skipif(_node() is None, reason="node is not installed")

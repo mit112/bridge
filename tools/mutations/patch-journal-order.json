@@ -1,0 +1,49 @@
+[
+  {
+    "name": "patch writes the row before journalling the edit, so journal failure leaves a saved edit the journal never heard of",
+    "file": "src/bridge/routes_handoffs.py",
+    "old": "            spool.journal(\n                Handoff(**carried | {\"project_path\": project[\"path\"],\n                                     \"next_prompt\": (body.next_prompt\n                                                     if body.next_prompt is not None\n                                                     else row[\"next_prompt\"]),\n                                     \"kind\": (body.kind if body.kind is not None\n                                              else row[\"kind\"])}),\n                cfg.spool_dir,\n            )\n            # Status untouched: editing a queued prompt leaves it queued. The\n            # exact bytes each launch ran are kept separately in\n            # `launches.prompt`, so an edit cannot erase what actually ran.\n            if body.next_prompt is not None:\n                store.update_handoff_prompt(handoff_id, body.next_prompt)\n            if body.kind is not None:\n                store.update_handoff_kind(handoff_id, body.kind)",
+    "new": "            _pending = Handoff(**carried | {\"project_path\": project[\"path\"], \"next_prompt\": (body.next_prompt if body.next_prompt is not None else row[\"next_prompt\"]), \"kind\": (body.kind if body.kind is not None else row[\"kind\"])})\n            if body.next_prompt is not None:\n                store.update_handoff_prompt(handoff_id, body.next_prompt)\n            if body.kind is not None:\n                store.update_handoff_kind(handoff_id, body.kind)\n            spool.journal(_pending, cfg.spool_dir)",
+    "tests": [
+      "tests/test_api.py::test_a_prompt_patch_journal_failure_leaves_the_row_untouched",
+      "tests/test_api.py::test_a_kind_patch_journal_failure_leaves_the_row_untouched",
+      "tests/test_api.py::test_a_kind_and_prompt_patch_journal_failure_leaves_both_unchanged"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "patch writes the terminal status before journalling it, so a journal failure consumes a row the journal says is still queued",
+    "file": "src/bridge/routes_handoffs.py",
+    "old": "            spool.journal_status(handoff_id, body.status, now_epoch(), cfg.spool_dir)\n            store.set_handoff_status(handoff_id, body.status)",
+    "new": "            store.set_handoff_status(handoff_id, body.status)\n            spool.journal_status(handoff_id, body.status, now_epoch(), cfg.spool_dir)",
+    "tests": [
+      "tests/test_api.py::test_a_status_patch_journal_failure_leaves_the_row_untouched",
+      "tests/test_api.py::test_patch_sets_status_and_rejects_unknown_ids_and_statuses"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "patch re-journals with kind dropped to NULL, so a prompt edit loses the blocked state on rebuild",
+    "file": "src/bridge/routes_handoffs.py",
+    "old": "                                     \"kind\": (body.kind if body.kind is not None\n                                              else row[\"kind\"])}),",
+    "new": "                                     \"kind\": None)}),",
+    "tests": [
+      "tests/test_api.py::test_an_edited_prompt_keeps_the_rest_of_its_record_through_a_database_loss",
+      "tests/test_api.py::test_a_prompt_only_patch_does_not_reset_the_kind",
+      "tests/test_api.py::test_a_kind_change_survives_a_rebuild_into_an_empty_database"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "patch kind branch journals the pre-edit row kind, so a kind-only save never reaches the journal",
+    "file": "src/bridge/routes_handoffs.py",
+    "old": "                                     \"kind\": (body.kind if body.kind is not None\n                                              else row[\"kind\"])}),",
+    "new": "                                     \"kind\": row[\"kind\"])}),",
+    "tests": [
+      "tests/test_api.py::test_a_kind_only_patch_journals_and_persists_the_new_kind",
+      "tests/test_api.py::test_a_kind_change_survives_a_rebuild_into_an_empty_database",
+      "tests/test_api.py::test_a_combined_prompt_and_kind_patch_journals_once_carrying_both"
+    ],
+    "expect_count": 1
+  }
+]

@@ -261,6 +261,92 @@ def test_an_unkeyed_handoff_section_reproduces_the_stale_prompt_editor(tmp_path)
     assert got["text"] == "old prompt"
 
 
+def test_a_different_handoff_id_replaces_the_preserved_kind_select(tmp_path):
+    """The kind-select twin of the prompt test above, and the proof the
+    placement verdict needs: `data-live-preserve` on a select INSIDE the
+    keyed section is safe because a different handoff id is a different node
+    -- morph.js clones it wholesale (morph.js:98) and removes the old
+    preserved subtree with the old section (morph.js:109-110). The visible
+    select after the morph must carry h2's id and h2's server value, never
+    h1's preserved pick. (The unkeyed shape that WOULD freeze h1's id is
+    `test_an_unkeyed_handoff_section_reproduces_the_stale_prompt_editor`
+    above -- the negative control, cited rather than duplicated.)"""
+    prelude = HANDOFF_PRELUDE + """
+    function handoffWithKind(id, prompt, kind) {
+      const section = handoffSection(id, prompt);
+      const sel = make("select", {
+        id: "handoff-" + id + "-kind", "data-handoff-kind": id,
+        "data-live-preserve": "",
+      });
+      // The browser sets a select's value from its `selected` option while
+      // parsing; morph's cloneInto copies attributes only, so the harness
+      // models the parsed value explicitly (clone-vs-parse is not the trap
+      // under test -- identity of the surviving node is).
+      sel.value = kind;
+      section.append(sel);
+      return section;
+    }
+    """
+    got = _run(prelude + """
+        const live = make("div");
+        const liveSection = handoffWithKind("h1", "old prompt", "parked");
+        liveSection.querySelector("[data-handoff-kind]").value = "blocked";
+        live.append(liveSection);
+        const inc = make("div"); inc.append(handoffWithKind("h2", "new prompt", "next"));
+        window.bridgeMorph(live, inc, { ignore });
+        const sel = live.querySelector("[data-handoff-kind]");
+        report({
+          sections: live.children.map((el) => el.getAttribute("data-handoff-section")),
+          handoff: sel.getAttribute("data-handoff-kind"),
+          value: sel.value,
+          selected: sel.querySelector && sel.querySelector("option[selected]") ? sel.querySelector("option[selected]").getAttribute("value") : null,
+        });
+    """, tmp_path)
+    assert got["sections"] == ["h2"]
+    assert got["handoff"] == "h2", (
+        "the kind select still points at the handoff that is no longer on "
+        "screen -- changing it would PATCH the wrong row"
+    )
+    # The load-bearing assert is the identity above. The value is secondary
+    # and harness-inherent: morph's cloneInto copies attributes only, so a
+    # cloned select's modelled `.value` is "" where a browser parse would
+    # have set it from the `selected` option -- hence `next` or "" here,
+    # never h1's preserved "blocked".
+    assert got["value"] in ("next", ""), (
+        "the visible select shows the OLD handoff's preserved pick instead "
+        "of the new handoff's server value"
+    )
+    assert got["value"] != "blocked"
+
+
+def test_the_same_handoff_id_still_keeps_an_in_flight_kind_pick(tmp_path):
+    """Same id, same node: the user's not-yet-saved pick survives a morph,
+    exactly like an in-flight prompt edit -- the preserve marker's whole job."""
+    prelude = HANDOFF_PRELUDE + """
+    function handoffWithKind(id, prompt, kind) {
+      const section = handoffSection(id, prompt);
+      const sel = make("select", {
+        id: "handoff-" + id + "-kind", "data-handoff-kind": id,
+        "data-live-preserve": "",
+      });
+      sel.value = kind;
+      section.append(sel);
+      return section;
+    }
+    """
+    got = _run(prelude + """
+        const live = make("div");
+        const liveSection = handoffWithKind("h1", "prompt", "blocked");
+        live.append(liveSection);
+        const inc = make("div"); inc.append(handoffWithKind("h1", "SERVER", "next"));
+        window.bridgeMorph(live, inc, { ignore });
+        const sel = live.querySelector("[data-handoff-kind]");
+        report({ handoff: sel.getAttribute("data-handoff-kind"), value: sel.value });
+    """, tmp_path)
+    assert got["handoff"] == "h1"
+    assert got["value"] == "blocked"
+
+
 def test_the_same_handoff_id_still_keeps_an_in_flight_edit(tmp_path):
     """The other half of the contract: a same-id node keeps preserve semantics,
     so a live refresh never clobbers text the user is typing."""

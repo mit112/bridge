@@ -1223,6 +1223,330 @@ def test_a_hostile_edited_prompt_round_trips_byte_for_byte(launch_app):
     assert len(got) == len(prompt)
 
 
+def test_a_kind_only_patch_journals_and_persists_the_new_kind(launch_app):
+    """The panel's park/block control PATCHes kind alone -- that body must be
+    a real edit, not the empty-PATCH 422 and not a silent no-op."""
+    c, store, cfg, _ = launch_app
+    pid = c.post("/api/handoff",
+                 json=body("h1", prompt="carry on from here")).json()["project_id"]
+
+    r = c.patch("/api/handoff/h1", json={"kind": "blocked"})
+
+    assert r.status_code == 200, r.text
+    assert r.json()["kind"] == "blocked"
+    assert r.json()["status"] == "queued"
+    assert c.get(f"/api/handoff/{pid}").json()["kind"] == "blocked"
+    assert store.get_handoff("h1")["kind"] == "blocked"
+    journal = json.loads(
+        (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+    )
+    assert journal["kind"] == "blocked"
+
+
+def test_a_posted_kind_survives_a_rebuild_into_an_empty_database(tmp_path):
+    """POST-level, deliberately: the creation record journals the kind the
+    CLI named, and the ingest persists it (`kind=body.kind` at POST,
+    `h.kind or "next"` at insert). Overview tests queue rows through a store
+    helper that never reaches either line, so they cannot defend this path --
+    only a POST followed by a database loss can."""
+    cfg = load({"db_path": tmp_path / "ed.db", "spool_dir": tmp_path / "spool"})
+    store = Store(cfg.db_path)
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
+    assert c.post("/api/handoff",
+                  json=body("posted", prompt="posted blocked", kind="blocked")
+                  ).status_code == 201
+    store.close()
+
+    cfg.db_path.unlink()
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(cfg.db_path) + suffix).unlink(missing_ok=True)
+
+    store2 = Store(cfg.db_path)
+    assert spool.rebuild_if_empty(store2, cfg.spool_dir).drained == 1
+    row = store2.get_handoff("posted")
+    assert row["kind"] == "blocked"
+    assert row["next_prompt"] == "posted blocked"
+    store2.close()
+
+
+def test_a_kind_change_survives_a_rebuild_into_an_empty_database(tmp_path):
+    """The journal-forgetting-the-kind trap, end to end.
+
+    A changed kind has to reach the journal record that a rebuild reads --
+    rebuilt from the WHOLE row, never a hand-picked field list, which is the
+    list that once silently dropped the fingerprint, the thread and the kind
+    when the prompt edit re-journalled. Change the kind through the API, lose
+    the database, and an empty store rebuilt from the spool must come back
+    with the new kind (and the prompt it never touched).
+    """
+    cfg = load({"db_path": tmp_path / "ed.db", "spool_dir": tmp_path / "spool"})
+    store = Store(cfg.db_path)
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
+    c.post("/api/handoff", json=body("ed", prompt="first draft", kind="next"))
+    assert c.patch("/api/handoff/ed", json={"kind": "parked"}).status_code == 200
+    store.close()
+
+    cfg.db_path.unlink()
+    for suffix in ("-wal", "-shm"):
+        Path(str(cfg.db_path) + suffix).unlink(missing_ok=True)
+
+    store2 = Store(cfg.db_path)
+    assert spool.rebuild_if_empty(store2, cfg.spool_dir).drained == 1
+    row = store2.get_handoff("ed")
+    assert row["kind"] == "parked"
+    assert row["next_prompt"] == "first draft"
+    assert row["status"] == "queued"
+    store2.close()
+
+
+def test_a_kind_only_patch_does_not_rewrite_the_prompt(launch_app):
+    """Kind and prompt are independent columns edited through one PATCH: a
+    kind-only body must leave the prompt bytes exactly as authored, in the row
+    and in the journal record that replaces the creation record."""
+    c, store, cfg, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="the exact authored bytes"))
+
+    assert c.patch("/api/handoff/h1", json={"kind": "parked"}).status_code == 200
+
+    assert store.get_handoff("h1")["next_prompt"] == "the exact authored bytes"
+    journal = json.loads(
+        (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+    )
+    assert journal["next_prompt"] == "the exact authored bytes"
+    assert journal["kind"] == "parked"
+
+
+def test_a_prompt_only_patch_does_not_reset_the_kind(launch_app):
+    """The other direction: re-journalling a prompt edit builds the record
+    from the whole row, so a previously set kind rides along instead of being
+    reset to whatever the edit path assumed."""
+    c, store, cfg, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original", kind="blocked"))
+
+    assert c.patch("/api/handoff/h1",
+                   json={"next_prompt": "edited"}).status_code == 200
+
+    assert store.get_handoff("h1")["next_prompt"] == "edited"
+    assert store.get_handoff("h1")["kind"] == "blocked"
+    journal = json.loads(
+        (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+    )
+    assert journal["next_prompt"] == "edited"
+    assert journal["kind"] == "blocked"
+
+
+def test_a_combined_prompt_and_kind_patch_journals_once_carrying_both(launch_app):
+    """A body carrying BOTH edits must be journalled ONCE, carrying both.
+
+    Two sequential journals would let the second overwrite the first in the
+    replaced record (`<id>.json` holds one creation record, replaced
+    wholesale), so the rebuild would resurrect whichever edit lost the race
+    between the two writes.
+    """
+    c, store, cfg, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original", kind="next"))
+
+    r = c.patch("/api/handoff/h1",
+                json={"next_prompt": "edited", "kind": "parked"})
+
+    assert r.status_code == 200, r.text
+    row = store.get_handoff("h1")
+    assert row["next_prompt"] == "edited"
+    assert row["kind"] == "parked"
+    journal = json.loads(
+        (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+    )
+    assert journal["next_prompt"] == "edited"
+    assert journal["kind"] == "parked"
+    # And the FILE is the record the rebuild reads, not the row: a rebuild
+    # into an empty database must carry both edits, or a two-journal
+    # implementation that overwrote the first edit passes on the row alone.
+    store.close()
+    for suffix in ("", "-wal", "-shm"):
+        Path(str(cfg.db_path) + suffix).unlink(missing_ok=True)
+    store2 = Store(cfg.db_path)
+    assert spool.rebuild_if_empty(store2, cfg.spool_dir).drained == 1
+    rebuilt = store2.get_handoff("h1")
+    assert rebuilt["next_prompt"] == "edited"
+    assert rebuilt["kind"] == "parked"
+    store2.close()
+
+
+def test_a_kind_patch_on_a_dismissed_handoff_is_409_and_changes_nothing(launch_app):
+    """The queued-only guard covers kind too: a handoff dismissed in another
+    tab (or consumed by a launch) between render and click must not quietly
+    become blocked/parked -- it is no longer queued, and its kind is part of
+    what a rebuild must restore faithfully."""
+    c, store, cfg, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original", kind="next"))
+    assert c.patch("/api/handoff/h1", json={"status": "dismissed"}).status_code == 200
+
+    r = c.patch("/api/handoff/h1", json={"kind": "blocked"})
+
+    assert r.status_code == 409
+    row = store.get_handoff("h1")
+    assert row["kind"] == "next"
+    assert row["status"] == "dismissed"
+    assert row["next_prompt"] == "original"
+    journal = json.loads(
+        (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+    )
+    assert journal["kind"] == "next"
+
+
+def test_an_unknown_kind_is_422_and_never_persisted(launch_app):
+    """`kind` is a closed set (`HandoffKind`), refused at the edge like an
+    unknown status -- a typo'd fourth value would render as itself and quietly
+    become a category nothing ranks."""
+    c, store, _, _ = launch_app
+    c.post("/api/handoff", json=body("h1", kind="next"))
+
+    r = c.patch("/api/handoff/h1", json={"kind": "banana"})
+
+    assert r.status_code == 422
+    assert store.get_handoff("h1")["kind"] == "next"
+
+
+def test_a_prompt_patch_journal_failure_leaves_the_row_untouched(
+    launch_app, monkeypatch
+):
+    """Failure injection, prompt branch (`patch-journal-order.json` pre-proof).
+
+    `patch_handoff` does not catch a journal failure (unlike `post_handoff`,
+    which must never cost the user the prompt): the OSError propagates AND
+    the row keeps the pre-PATCH prompt AND the journal file still holds the
+    original. Under the order-swap mutant (store write before journal) the
+    row assertion FAILS -- that discrimination is the whole point of writing
+    this test; the happy-path rebuild tests pass under a swap.
+    """
+    c, store, cfg, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original"))
+    before = (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(spool, "journal", boom)
+    try:
+        with pytest.raises(OSError):
+            c.patch("/api/handoff/h1", json={"next_prompt": "edited"})
+    finally:
+        monkeypatch.undo()
+
+    row = store.get_handoff("h1")
+    assert row["next_prompt"] == "original"
+    assert row["status"] == "queued"
+    assert (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8") == before
+
+
+def test_a_status_patch_journal_failure_leaves_the_row_untouched(
+    launch_app, monkeypatch
+):
+    """Failure injection, status branch: journal_status raises, the PATCH
+    surfaces it, and the row stays queued -- under the swap mutant the status
+    would already be `dismissed` when the raise lands."""
+    c, store, _, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original"))
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(spool, "journal_status", boom)
+    try:
+        with pytest.raises(OSError):
+            c.patch("/api/handoff/h1", json={"status": "dismissed"})
+    finally:
+        monkeypatch.undo()
+
+    row = store.get_handoff("h1")
+    assert row["status"] == "queued"
+    assert row["next_prompt"] == "original"
+
+
+def test_a_kind_and_prompt_patch_journal_failure_leaves_both_unchanged(
+    launch_app, monkeypatch
+):
+    """Failure injection, the combined branch: ONE journal covers both
+    edits, so a failure there leaves prompt AND kind at their pre-PATCH
+    values in the row and in the journal record."""
+    c, store, cfg, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original", kind="next"))
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(spool, "journal", boom)
+    try:
+        with pytest.raises(OSError):
+            c.patch("/api/handoff/h1",
+                    json={"next_prompt": "edited", "kind": "blocked"})
+    finally:
+        monkeypatch.undo()
+
+    row = store.get_handoff("h1")
+    assert row["next_prompt"] == "original"
+    assert row["kind"] == "next"
+    assert row["status"] == "queued"
+    journal = json.loads(
+        (cfg.spool_dir / "drained" / "h1.json").read_text(encoding="utf-8")
+    )
+    assert journal["next_prompt"] == "original"
+    assert journal["kind"] == "next"
+
+
+def test_a_launching_handoff_refuses_every_edit(launch_app):
+    """A claimed (mid-spawn) row is `launching`, not `queued`: prompt,
+    status AND kind PATCHes all 409 and the row is untouched.
+
+    `launching` is not even in `HandoffStatus` -- only
+    `claim_queued_handoff` sets it -- which is why the guard-widening mutant
+    (`status not in (queued, launching)`) survived without a test naming
+    this state (`patch-queued-guard.json` 1B)."""
+    c, store, _, _ = launch_app
+    pid = c.post("/api/handoff",
+                 json=body("h1", prompt="original", kind="next")).json()["project_id"]
+    claimed = store.claim_queued_handoff("h1", pid)
+    assert claimed is not None
+    assert store.get_handoff("h1")["status"] == "launching"
+
+    for payload in ({"next_prompt": "edited"}, {"status": "dismissed"},
+                    {"kind": "blocked"}):
+        r = c.patch("/api/handoff/h1", json=payload)
+        assert r.status_code == 409, payload
+
+    row = store.get_handoff("h1")
+    assert row["status"] == "launching"
+    assert row["next_prompt"] == "original"
+    assert row["kind"] == "next"
+
+
+def test_a_kind_patch_journal_failure_leaves_the_row_untouched(
+    launch_app, monkeypatch
+):
+    """The kind branch is journal-then-write, like the prompt branch: a
+    journal failure must surface with the row untouched, never leave a
+    saved edit the journal has never heard of (the journal is what survives
+    `rm ~/.bridge/bridge.db`). This is the injection test the order-swap
+    mutant needs -- the happy-path rebuild test passes under a swap."""
+    c, store, _, _ = launch_app
+    c.post("/api/handoff", json=body("h1", prompt="original", kind="next"))
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(spool, "journal", boom)
+    try:
+        with pytest.raises(OSError):
+            c.patch("/api/handoff/h1", json={"kind": "blocked"})
+    finally:
+        monkeypatch.undo()
+
+    row = store.get_handoff("h1")
+    assert row["kind"] == "next"
+    assert row["next_prompt"] == "original"
+    assert row["status"] == "queued"
+
+
 def test_a_patch_with_neither_field_is_422_not_a_silent_no_op(launch_app):
     """Two optional fields alone would make `PATCH {}` a 200 that did nothing."""
     c, store, _, _ = launch_app
@@ -1680,8 +2004,8 @@ def test_every_new_control_is_labelled_and_none_leaves_the_tab_order(launch_app)
     # Task 5's compose box (its prompt field, its own three launch selects --
     # fix round 2 gave it its own model/effort/permission controls -- and its
     # own mode select) and the handoff's "Schedule…" reveal (one more mode
-    # select).
-    assert len(fields) == 10, "six launch selects, two mode selects, two prompts"
+    # select), plus the park/block kind select inside the keyed section.
+    assert len(fields) == 11, "six launch selects, two mode selects, two prompts, one kind select"
     for tag in fields:
         ident = re.search(r'\sid="([^"]+)"', tag)
         assert (ident and ident.group(1) in labelled) or "aria-label=" in tag, tag
