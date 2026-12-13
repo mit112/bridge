@@ -1,6 +1,6 @@
 """SQLite persistence. The server process is the sole writer.
 
-Migrations are additive only: append to SCHEMA, never rebuild a table.
+Migrations are additive only: a new column goes in COLUMN_MIGRATIONS, never a table rebuild.
 `upsert_session` stores `ended_at` twice — once as the raw ISO string for
 display, once as an epoch int so range queries stay index-friendly.
 """
