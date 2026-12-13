@@ -16,7 +16,7 @@ contention and no torn state under concurrent multi-session access, and keeps th
 CLI stateless. The one command that could break that — `bridge index`, which used
 to open its own `Store` — now POSTs `/api/refresh` to a panel answering on the
 configured port and only touches the database when the connection is *refused*,
-so running `index` and `serve` at once still leaves exactly one writer. Most of
+so running `index` and `serve` at once still leaves exactly one writer. `serve` itself takes an flock beside its database before opening the `Store`, so a second panel — on any port — is refused before the boot reconcile can journal a flip of the first panel's in-flight rows. Most of
 the database — sessions, git state, token counts — is a
 pure derived cache of the transcripts on disk and can be deleted and rebuilt at
 any time. Handoffs and scheduled runs are the exception: they are **authored**

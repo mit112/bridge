@@ -540,3 +540,109 @@ def test_index_still_indexes_locally_when_no_panel_answers(tmp_path, monkeypatch
 
     assert code == 0
     assert db.exists(), "index must open the database when nothing is serving"
+
+
+# --- `bridge serve` must refuse a second writer before the boot reconcile ---
+#
+# The boot sequence after `Store()` -- journal replay, journaling an
+# `indeterminate` flip of every stray `launching`/`pending` row, prune --
+# used to run before uvicorn bound the port. A second `serve` on the same
+# port therefore flipped the FIRST panel's in-flight rows, journaled the
+# flip, and only then died on the bind; the first panel's finish lost the
+# rowcount race. The singleton lock must precede all of it, Store()
+# construction included (SCHEMA + additive ALTERs are writes too).
+
+
+def test_a_second_serve_is_refused_before_it_touches_the_database(
+    serve_cfg, tmp_path, capsys
+):
+    """Lock held (a live first panel) -> second serve exits 2, and the
+    in-flight rows it would have reconciled are byte-for-byte untouched:
+    no flip, no indeterminate journal record, uvicorn never reached."""
+    from bridge import __main__ as entry
+    from bridge.config import load
+    from bridge.models import Handoff, Launch
+
+    # Same sentinel the boot reconcile targets: a launch claimed by a
+    # process that died (or, here, a panel still mid-flight).
+    h = Handoff(id="h1", project_path=DEMO, next_prompt="run me", created_at=100)
+    store = Store(tmp_path / "s.db")
+    pid = store.upsert_project(DEMO, "demo")
+    store.create_handoff(h, pid)
+    assert store.claim_queued_handoff("h1", pid) is not None
+    store.create_launch(Launch(id="l1", project_id=pid, mode="terminal",
+                               prompt="run me", handoff_id="h1"))
+    store.close()
+
+    # The "first panel": the lock held for this database, port irrelevant.
+    cfg = load({"db_path": tmp_path / "s.db", "spool_dir": tmp_path / "spool",
+                "launches_dir": tmp_path / "launches",
+                "claude_projects_dir": tmp_path / "projects"})
+    lock_fd = entry._acquire_serve_lock(cfg)
+    assert lock_fd is not None
+    try:
+        code = main(["serve"])
+    finally:
+        entry._release_serve_lock(lock_fd)
+
+    assert code == 2
+    assert "already running" in capsys.readouterr().err
+    _, served = serve_cfg
+    assert not served, "a refused serve must never reach uvicorn"
+
+    s = Store(tmp_path / "s.db")
+    assert s.get_handoff("h1")["status"] == "launching", \
+        "the second serve flipped the first panel's in-flight row"
+    assert s.pending_launch_ids() == ["l1"]
+    s.close()
+    assert not list((tmp_path / "spool").rglob("*.status.json")), \
+        "the second serve journaled an indeterminate flip it never owned"
+
+
+def test_serve_lock_is_scoped_to_the_database_not_the_port(tmp_path):
+    """Two panels on two ports sharing one DB is the same corruption; the
+    lockfile lives beside the DB, so the port never enters it."""
+    from bridge import __main__ as entry
+    from bridge.config import load
+
+    base = {"db_path": tmp_path / "s.db", "spool_dir": tmp_path / "spool"}
+    first = load({**base, "port": closed_port()})
+    second = load({**base, "port": closed_port()})
+    assert first.port != second.port
+
+    fd = entry._acquire_serve_lock(first)
+    assert fd is not None
+    try:
+        assert entry._acquire_serve_lock(second) is None, \
+            "a different port must not admit a second writer to the same DB"
+    finally:
+        entry._release_serve_lock(fd)
+
+
+def test_serve_lock_is_free_again_once_released(tmp_path):
+    """flock semantics: closing the fd drops the lock. This is what makes a
+    crashed panel restartable with no stale-lockfile handling."""
+    from bridge import __main__ as entry
+    from bridge.config import load
+
+    cfg = load({"db_path": tmp_path / "s.db", "spool_dir": tmp_path / "spool"})
+    fd = entry._acquire_serve_lock(cfg)
+    assert fd is not None
+    entry._release_serve_lock(fd)
+    fd2 = entry._acquire_serve_lock(cfg)
+    assert fd2 is not None
+    entry._release_serve_lock(fd2)
+
+
+def test_serve_releases_the_lock_when_it_exits(serve_cfg, tmp_path):
+    """A serve that ran and shut down cleanly must not bar the next one."""
+    from bridge import __main__ as entry
+    from bridge.config import load
+
+    assert main(["serve"]) == 0
+    cfg = load({"db_path": tmp_path / "s.db", "spool_dir": tmp_path / "spool"})
+    fd = entry._acquire_serve_lock(cfg)
+    assert fd is not None, "the lock leaked past a clean serve exit"
+    entry._release_serve_lock(fd)
+
+
