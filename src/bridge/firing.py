@@ -18,7 +18,9 @@ from bridge.store import Store, now_epoch
 
 log = logging.getLogger(__name__)
 
-# The spawner, injected into `create_app` with a default. Not testability polish:
+# The spawner, injected into `create_app` with NO default: `create_app` and
+# `scheduler.tick`/`run_scheduler` require it explicitly, and only `serve`
+# wires the real `launcher.launch`. Not testability polish:
 # `launcher.launch` shells out to `/usr/bin/osascript`, which opens a real
 # Terminal window running a real, token-burning session whose transcript the
 # indexer then ingests. Injection is what makes it impossible for a route test to
