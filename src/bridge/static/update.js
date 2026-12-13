@@ -27,8 +27,6 @@
   var copyButton = document.getElementById("update-banner__copy");
   var copyStatusEl = document.getElementById("update-banner__copy-status");
   var cmdEl = document.getElementById("update-banner__cmd");
-  var tokenMeta = document.querySelector('meta[name="bridge-update-token"]');
-  var token = tokenMeta ? tokenMeta.content : "";
 
   function dismissedKey(sha) {
     return "bridge:update-dismissed:" + sha;
@@ -115,11 +113,13 @@
       // synchronous UpdateResult and is handled exactly as before.
       var stayDisabled = false;
 
+      // No bearer header: this fetch is same-origin, so the browser sends
+      // the HttpOnly session cookie, and the endpoint's cookie leg
+      // authorizes it. The scraped-meta token is gone with the auth packet.
       fetch("/api/update", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "Authorization": "Bearer " + token,
         },
         body: JSON.stringify({ target_sha: sha }),
       })

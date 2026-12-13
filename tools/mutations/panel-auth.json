@@ -1,0 +1,95 @@
+[
+  {
+    "name": "drop the gate comparison, so any unauthenticated request reaches every route",
+    "file": "src/bridge/api.py",
+    "old": "        if request.url.path in _AUTH_EXEMPT or _authenticated(request):\n            return await call_next(request)",
+    "new": "        if True:\n            return await call_next(request)",
+    "tests": [
+      "tests/test_auth.py::test_unauthenticated_api_gets_401_json",
+      "tests/test_auth.py::test_default_seam_refuses_without_any_auth_config"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "missing-header mutant: treat an absent Authorization header as authenticated",
+    "file": "src/bridge/auth.py",
+    "old": "    if not presented:\n        return False\n    return secrets.compare_digest(presented, token)",
+    "new": "    if not presented:\n        return True\n    return secrets.compare_digest(presented, token)",
+    "tests": [
+      "tests/test_auth.py::test_unauthenticated_api_gets_401_json"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "cookie without HttpOnly, so script can read the session credential",
+    "file": "src/bridge/api.py",
+    "old": "            path=\"/\", httponly=True, samesite=\"lax\",",
+    "new": "            path=\"/\", httponly=False, samesite=\"lax\",",
+    "tests": [
+      "tests/test_auth.py::test_fragment_exchange_sets_httponly_cookie_and_redirects"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "cookie SameSite None, so cross-site posts carry the session cookie",
+    "file": "src/bridge/api.py",
+    "old": "            path=\"/\", httponly=True, samesite=\"lax\",",
+    "new": "            path=\"/\", httponly=True, samesite=\"none\",",
+    "tests": [
+      "tests/test_auth.py::test_fragment_exchange_sets_httponly_cookie_and_redirects"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "cookie Path narrowed, so routes outside it lose authentication",
+    "file": "src/bridge/api.py",
+    "old": "            path=\"/\", httponly=True, samesite=\"lax\",",
+    "new": "            path=\"/bootstrap\", httponly=True, samesite=\"lax\",",
+    "tests": [
+      "tests/test_auth.py::test_fragment_exchange_sets_httponly_cookie_and_redirects"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "cookie Max-Age dropped, so the session dies at browser close",
+    "file": "src/bridge/api.py",
+    "old": "            max_age=auth.COOKIE_MAX_AGE_S,",
+    "new": "            max_age=0,",
+    "tests": [
+      "tests/test_auth.py::test_fragment_exchange_sets_httponly_cookie_and_redirects"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "kill the verify step, so the bearer is sent to any listener on the port",
+    "file": "src/bridge/cli.py",
+    "old": "    if not isinstance(presented, str) or not _secrets.compare_digest(presented, expected):\n        raise UnverifiedPanel(\"auth probe HMAC mismatch\")",
+    "new": "    if False:\n        raise UnverifiedPanel(\"auth probe HMAC mismatch\")",
+    "tests": [
+      "tests/test_cli.py::test_a_squatter_with_a_garbage_probe_hmac_gets_no_bearer_and_no_launch",
+      "tests/test_cli.py::test_a_squatter_probe_failure_spools_a_handoff"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "resume asks for terminal mode instead of exec, so it spawns nothing in this terminal",
+    "file": "src/bridge/cli.py",
+    "old": "    payload = {\n        \"project_path\": project,\n        \"mode\": \"exec\",\n        \"handoff_id\": h[\"id\"],",
+    "new": "    payload = {\n        \"project_path\": project,\n        \"mode\": \"terminal\",\n        \"handoff_id\": h[\"id\"],",
+    "tests": [
+      "tests/test_cli.py::test_resume_takes_the_newest_where_launch_refuses_to_choose"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "drop the argv[0] realpath pin, so a squatter's planted claude is exec'd",
+    "file": "src/bridge/cli.py",
+    "old": "    _pinned = shutil.which(\"claude\")\n    if (not argv or not isinstance(argv[0], str)\n            or _pinned is None\n            or os.path.realpath(argv[0]) != os.path.realpath(_pinned)):",
+    "new": "    _pinned = shutil.which(\"claude\")\n    if False:",
+    "tests": [
+      "tests/test_cli.py::test_resume_refuses_a_different_executable_also_named_claude",
+      "tests/test_cli.py::test_resume_refuses_a_bare_claude_argv0"
+    ],
+    "expect_count": 1
+  }
+]

@@ -47,13 +47,32 @@ def fake_server():
     and what the POST body carried, rather than one stub answering for both.
     """
     state = {"code": 201, "get_body": None, "posts": [], "gets": [],
+             "post_headers": [], "get_headers": [], "probe_body": None,
              "post_body": {"id": "server-side"},
              "handoffs_body": [{"id": "auto-handoff", "summary": "auto-picked"}]}
 
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers.get("Content-Length", 0))
-            state["posts"].append(json.loads(self.rfile.read(length) or b"{}"))
+            raw = self.rfile.read(length) or b"{}"
+            if self.path.split("?", 1)[0] == "/api/auth-probe":
+                # Verify-then-send probe: answer with a CORRECT HMAC unless a
+                # test overrode `probe_body` (the squatter case).
+                if state["probe_body"] is not None:
+                    body = state["probe_body"]
+                else:
+                    import bridge.auth as _auth
+
+                    nonce = json.loads(raw).get("nonce", "")
+                    token = _auth.read_or_create_token()
+                    body = {"hmac": _auth.probe_hmac(token, nonce)}
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(body).encode())
+                return
+            state["post_headers"].append(dict(self.headers))
+            state["posts"].append(json.loads(raw))
             self.send_response(state["code"])
             self.send_header("Content-Type", "application/json")
             self.end_headers()
@@ -61,6 +80,7 @@ def fake_server():
 
         def do_GET(self):
             path = self.path.split("?", 1)[0]
+            state["get_headers"].append(dict(self.headers))
             state["gets"].append(path)
             if path == "/api/handoffs":
                 # Contract: always 200 with a list, never 204, even when empty.
@@ -328,7 +348,11 @@ def test_launch_with_neither_flag_and_the_panel_down_exits_one_and_posts_nothing
     assert proc.returncode == 1, f"stderr:\n{proc.stderr}"
     assert proc.stdout == ""
     assert "panel unreachable" in proc.stderr
-    left = [p for p in (home / ".bridge").rglob("*") if p.is_file()]
+    # The one file a credential READ may leave is the token itself (created
+    # by the read, 0600) -- it is credential state, not a queued launch a
+    # boot drain could fire. Everything spooled/drained is still forbidden.
+    left = [p for p in (home / ".bridge").rglob("*")
+            if p.is_file() and p.name != "auth-token"]
     assert left == [], f"a failed launch left files behind: {left}"
 
 
@@ -350,7 +374,8 @@ def test_a_failed_launch_writes_no_spool_file(tmp_path):
     )
 
     assert proc.returncode == 1, f"stderr:\n{proc.stderr}"
-    left = [p for p in (home / ".bridge").rglob("*") if p.is_file()]
+    left = [p for p in (home / ".bridge").rglob("*")
+            if p.is_file() and p.name != "auth-token"]
     assert left == [], f"a failed launch left files behind: {left}"
 
 
@@ -625,7 +650,7 @@ def test_the_cli_refuses_a_mode_the_binary_does_not_accept(monkeypatch, tmp_path
 
 @pytest.fixture
 def fake_claude_bin(tmp_path, monkeypatch):
-    """A real executable really named `claude`, because `_execable` checks both.
+    """A real executable really named `claude`, because the resume pin checks both.
 
     A stub returning a plausible-looking string would pass a test that asserts
     the argv and prove nothing about the guard, which is the only part of this
@@ -792,6 +817,29 @@ def test_resume_will_not_exec_an_argv_that_is_not_claude(
     assert code == 1
     assert execs == [], "it exec'd something that was not claude"
     assert "the prompt that must survive" in capsys.readouterr().err
+
+
+def test_resume_refuses_a_pin_passing_argv_with_no_arguments(
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
+):
+    """The shape-leg twin: argv[0] IS the pinned binary (the fixture's
+    `which("claude")`), so the realpath pin passes -- but argv has no
+    arguments (`len < 2`), and the shape leg after the pin must still
+    refuse. Without this test the shape-leg mutant in
+    `tools/mutations/resume-exec.json` is unobservable: the `/bin/sh` case
+    above is refused by the pin first and never reaches the shape leg.
+    Under that mutant the len-1 argv passes shape, `execv` is called, and
+    `execs == []` below fails."""
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(
+        argv=[str(fake_claude_bin)],
+        prompt="the prompt must survive the shape refusal")
+
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+
+    assert code == 1
+    assert execs == [], "it exec'd a pin-passing argv with no arguments"
+    assert "the prompt must survive the shape refusal" in capsys.readouterr().err
 
 
 def test_resume_prints_the_panels_note_even_when_the_argv_is_refused(
@@ -1060,3 +1108,126 @@ def test_an_unknown_outcome_is_rejected_before_anything_is_posted(
 
     assert code == 2
     assert fake_server["posts"] == []
+
+
+# --- auth: header carriage and the 401/403 spool carve-out --------------------
+#
+# A 401 here means "this install's token file and the panel disagree" (a
+# half-finished upgrade), not "this payload is bad". Parking such a payload in
+# `rejected/` -- which nothing ever drains -- would lose queue membership for
+# bytes the boot drain could ingest without any HTTP at all (`spool.drain`
+# writes straight to the store). So 401/403 spool-retry like an unreachable
+# panel, while 422 keeps the `_reject` poison-pill park above.
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_an_auth_refusal_spools_for_retry_instead_of_parking(
+    monkeypatch, tmp_path, fake_server, status
+):
+    fake_server["code"] = status
+    fake_server["post_body"] = {"detail": "authentication required"}
+    code, cfg = run_handoff(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 0
+    assert spool.pending_count(cfg.spool_dir) == 1
+    rejected = list((cfg.spool_dir / "rejected").glob("*.json")) \
+        if (cfg.spool_dir / "rejected").is_dir() else []
+    assert rejected == []
+
+
+def test_handoff_carries_the_auth_token_bearer(monkeypatch, tmp_path, fake_server):
+    from bridge import auth
+
+    token = auth.read_or_create_token()
+    fake_server["code"] = 201
+    code, _ = run_handoff(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 0
+    assert fake_server["post_headers"][0].get("Authorization") == f"Bearer {token}"
+
+
+def test_resume_refuses_a_different_executable_also_named_claude(
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
+):
+    """The pin's basename/shape legs pass here; a port-squatter's binary is also named
+    `claude` and also executable. The realpath pin against `which("claude")`
+    is what distinguishes them, and a refusal-after-claim must print the
+    prompt."""
+    impostor = tmp_path / "elsewhere" / "claude"
+    impostor.parent.mkdir(parents=True, exist_ok=True)
+    impostor.write_text("#!/bin/sh\nexit 0\n")
+    impostor.chmod(0o755)
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(
+        argv=[str(impostor), "--session-id", "x", "go"],
+        prompt="the prompt must survive the pin refusal")
+    # fake_claude_bin already pinned shutil.which("claude") to its own bin.
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 1
+    assert execs == []
+    assert "the prompt must survive the pin refusal" in capsys.readouterr().err
+
+
+def test_resume_refuses_a_bare_claude_argv0(
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
+):
+    """A bare "claude" resolves against whatever PATH the CALLER has, which
+    the panel cannot see -- it must not equal `which("claude")` here."""
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(
+        argv=["claude", "--session-id", "x", "go"],
+        prompt="the prompt must survive the bare-name refusal")
+    monkeypatch.setattr(cli.os, "access", lambda p, m: True)
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 1
+    assert execs == []
+    assert "the prompt must survive the bare-name refusal" in capsys.readouterr().err
+
+
+def test_a_squatter_with_a_garbage_probe_hmac_gets_no_bearer_and_no_launch(
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
+):
+    """Verify-then-send: the fake server answers the probe with garbage, so
+    `resume` must refuse BEFORE any launch POST -- zero `/api/launch` hits,
+    zero exec, handoff unconsumed. The bearer is never sent to a listener
+    that did not prove possession of the token file."""
+    import bridge.auth as _auth
+
+    _auth.read_or_create_token()
+    fake_server["code"] = 200
+    fake_server["probe_body"] = {"hmac": "0" * 64}
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 1
+    assert fake_server["posts"] == [], "a launch POST reached an unverified listener"
+    assert execs == []
+    err = capsys.readouterr().err
+    assert "panel unreachable" in err and "UnverifiedPanel" in err, err
+
+
+def test_a_squatter_probe_failure_spools_a_handoff(
+    monkeypatch, tmp_path, fake_server, capsys
+):
+    """Handoff's spool contract under the probe: an unverified listener is
+    panel-down-equivalent -- exit 0, spooled for boot drain, never parked."""
+    import bridge.auth as _auth
+
+    _auth.read_or_create_token()
+    fake_server["code"] = 201
+    fake_server["probe_body"] = {"hmac": "f" * 64}
+    code, cfg = run_handoff(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 0
+    assert spool.pending_count(cfg.spool_dir) == 1
+    assert fake_server["posts"] == [], "the handoff POST reached an unverified listener"
+
+
+def test_resume_accepts_a_symlink_to_the_pinned_claude(
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs
+):
+    """realpath equality, not string equality: a symlink to the real binary is
+    the real binary."""
+    link = tmp_path / "claude-link"
+    link.symlink_to(fake_claude_bin)
+    argv = [str(link), "--session-id", "x", "go"]
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(argv=argv, prompt="go")
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+    assert code == 0
+    assert execs == [(str(link), argv)]

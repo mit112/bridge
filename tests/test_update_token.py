@@ -32,7 +32,10 @@ def test_token_recreation_tightens_a_loose_file_to_0600(monkeypatch, tmp_path):
     assert stat.S_IMODE(os.stat(loose).st_mode) == 0o600
 
 
-def test_token_meta_in_panel(tmp_path, monkeypatch):
+def test_no_token_meta_in_panel(tmp_path, monkeypatch):
+    """The auth packet deleted the scrapable meta: serving a bearer from an
+    unauthenticated page proved nothing, so the update button now rides the
+    session cookie and no token reaches any page again."""
     from fastapi.testclient import TestClient
     from bridge.api import create_app
     from bridge.config import load
@@ -44,5 +47,5 @@ def test_token_meta_in_panel(tmp_path, monkeypatch):
     store = Store(cfg.db_path)
     c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get("/").text
-    assert 'name="bridge-update-token"' in html
+    assert 'name="bridge-update-token"' not in html
     store.close()

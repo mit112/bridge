@@ -88,6 +88,17 @@ def live_server(tmp_path):
         "port": port,
     })
     store = Store(cfg.db_path)
+    # Seed the subprocess HOME's token file with the panel's token: the
+    # documented command runs `bridge handoff` as a real subprocess under a
+    # DIFFERENT $HOME, and the panel (this process) created its token under
+    # conftest's hermetic home. On a real install this is one file; here the
+    # two homes must be made to agree or the CLI correctly 401s (and spools).
+    from bridge import auth as _auth
+
+    _panel_token = _auth.read_or_create_token()
+    _sub_home = tmp_path / "home" / ".bridge"
+    _sub_home.mkdir(parents=True, exist_ok=True)
+    (_sub_home / "auth-token").write_text(_panel_token, encoding="utf-8")
     server = uvicorn.Server(
         uvicorn.Config(create_app(store, cfg, launch_fn=fake_launch_fn), host="127.0.0.1",
                        port=cfg.port, log_level="error")
@@ -198,6 +209,12 @@ def test_the_documented_command_closes_the_thread_it_was_launched_from(
         .replace("<your next-session prompt, as many paragraphs as it needs>",
                  "Start Task 5.")
     )
+    from bridge import auth as _auth2
+
+    _panel_token2 = _auth2.read_or_create_token()
+    _sub_home2 = tmp_path / "home2" / ".bridge"
+    _sub_home2.mkdir(parents=True, exist_ok=True)
+    (_sub_home2 / "auth-token").write_text(_panel_token2, encoding="utf-8")
     proc = subprocess.run(
         ["/bin/bash", "-c", script], cwd=str(project),
         capture_output=True, text=True,

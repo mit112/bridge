@@ -2,7 +2,7 @@
   {
     "name": "let a connection error propagate instead of spooling (non-zero exit)",
     "file": "src/bridge/cli.py",
-    "old": "    except Exception as exc:  # noqa: BLE001 - refused, timed out, DNS, anything\n        reason = f\"{type(exc).__name__}: {exc}\"",
+    "old": "    except Exception as exc:  # noqa: BLE001 - refused, timed out, DNS, anything; UnverifiedPanel (squatter) spools here too\n        reason = f\"{type(exc).__name__}: {exc}\"",
     "new": "    except urllib.error.HTTPError as exc:\n        reason = f\"{type(exc).__name__}: {exc}\"",
     "tests": [
       "tests/test_cli.py::test_handoff_exits_zero_and_spools_against_a_genuinely_closed_port"
@@ -20,7 +20,7 @@
   {
     "name": "spool a 4xx instead of rejecting it, so a refused payload is retried forever",
     "file": "src/bridge/cli.py",
-    "old": "        if 400 <= status < 500:",
+    "old": "        if 400 <= status < 500 and status not in (401, 403):",
     "new": "        if False:",
     "tests": [
       "tests/test_cli.py::test_a_4xx_is_rejected_not_spooled_and_still_exits_zero"

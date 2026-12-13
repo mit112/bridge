@@ -175,9 +175,27 @@ def _bridge_is_serving(port: int, host: str = "127.0.0.1", timeout: float = 0.5)
     Bridge's diagnostics endpoint to tell "my own panel" apart from "another app
     grabbed the port" — only the former should be kept idempotently.
     """
-    url = f"http://{host}:{port}/api/diagnostics"
+    # Verify-then-send via the shared funnel (`cli._verify_panel`): without
+    # the probe this would send the bearer to any listener on the port --
+    # squatter included -- and without the bearer the gated panel answers
+    # 401 and this probe misreads our own panel as a foreign app. An
+    # unverified listener is simply "not serving" here, the existing
+    # fail-closed reading.
+    from bridge import auth as auth_token_mod
+    from bridge.cli import _verify_panel
+
+    token = auth_token_mod.read_token()
+    if not token:
+        return False
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as resp:  # noqa: S310
+        _verify_panel(f"http://{host}:{port}", token, timeout)
+    except Exception:  # noqa: BLE001 - unverified is not-serving here
+        return False
+    headers = {"Authorization": f"Bearer {token}"}
+    url = f"http://{host}:{port}/api/diagnostics"
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
             if resp.status != 200:
                 return False
             data = json.load(resp)

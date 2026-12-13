@@ -13,10 +13,13 @@ import bridge.update as U
 from bridge.api import create_app
 from bridge.config import load
 from bridge.store import Store
+from bridge import auth as auth_token_mod
 from tests.conftest import fake_launch_fn
 
+_AUTH_SENTINEL = object()
 
-def _client(tmp_path, monkeypatch):
+
+def _client(tmp_path, monkeypatch, auth_token=_AUTH_SENTINEL):
     monkeypatch.setattr(U, "_update_dir", lambda: tmp_path / "u")
     (tmp_path / "u").mkdir()
     monkeypatch.setattr(U, "installed_sha", lambda: "a" * 40)
@@ -34,8 +37,16 @@ def _client(tmp_path, monkeypatch):
     # install method and real ~/Library/LaunchAgents panel plist. The managed
     # tests flip this seam back to True explicitly.
     monkeypatch.setattr(U, "is_managed_launchagent", lambda: False)
-    app = create_app(store, cfg, launch_fn=fake_launch_fn, update_checker=ck)
-    return TestClient(app), store, U.read_or_create_token()
+    kwargs = {} if auth_token is _AUTH_SENTINEL else {"auth_token": auth_token}
+    app = create_app(store, cfg, launch_fn=fake_launch_fn, update_checker=ck,
+                     **kwargs)
+    client = TestClient(app)
+    # Cold by default: the conftest session cookie would satisfy the route's
+    # cookie leg and mask every bearer-refusal assertion below. The cookie
+    # path has its own dedicated test (`test_session_cookie_authorizes_
+    # update`, which re-bootstraps explicitly).
+    client.cookies.clear()
+    return client, store, U.read_or_create_token()
 
 
 def test_rejects_missing_token(tmp_path, monkeypatch):
@@ -239,5 +250,58 @@ def test_accepts_when_sec_fetch_site_absent(tmp_path, monkeypatch):
         error=None, rolled_back=False))
     r = c.post("/api/update", json={"target_sha": "b" * 40},
                headers={"Authorization": f"Bearer {tok}"})
+    assert r.status_code == 200
+    store.close()
+
+
+def test_auth_token_alone_does_not_authorize_update(tmp_path, monkeypatch):
+    """Dual-credential leg: the global gate's bearer must NOT double as the
+    update endpoint's credential when the two tokens differ. Only the update
+    token (or its cookie) may authorize an update; the CLI's path is to
+    present the UPDATE token, never the auth token, for this one endpoint."""
+    auth_tok = auth_token_mod.read_or_create_token()
+    c, store, upd_tok = _client(tmp_path, monkeypatch, auth_token=auth_tok)
+    assert auth_tok != upd_tok
+    r = c.post("/api/update", json={"target_sha": "b" * 40},
+               headers={"Authorization": f"Bearer {auth_tok}",
+                        "Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 403
+    store.close()
+
+
+def test_update_token_bearer_still_authorizes_update(tmp_path, monkeypatch):
+    """The CLI/supplied-header path keeps working. On /api/update the gate
+    dual-accepts: the Authorization bearer may be the UPDATE token (the
+    endpoint's own client) OR the AUTH token (see the twin above), and the
+    route's own leg then decides which one must match."""
+    c, store, upd_tok = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(U, "run_update", lambda sha: U.UpdateResult(
+        ok=True, previous_sha="a" * 40, attempted_sha=sha, method="uv",
+        started_at="t", ended_at="t", exit_status=0, log_path="/l",
+        error=None, rolled_back=False))
+    r = c.post("/api/update", json={"target_sha": "b" * 40},
+               headers={"Authorization": f"Bearer {upd_tok}",
+                        "Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 200
+    store.close()
+
+
+def test_session_cookie_authorizes_update(tmp_path, monkeypatch):
+    """The panel's own button: after bootstrap the browser holds the signed
+    session cookie, and that alone satisfies the update endpoint's token leg
+    -- the button mints no Authorization header at all."""
+    c, store, _ = _client(tmp_path, monkeypatch)
+    monkeypatch.setattr(U, "run_update", lambda sha: U.UpdateResult(
+        ok=True, previous_sha="a" * 40, attempted_sha=sha, method="uv",
+        started_at="t", ended_at="t", exit_status=0, log_path="/l",
+        error=None, rolled_back=False))
+    auth_tok = auth_token_mod.read_or_create_token()
+    page = c.get("/bootstrap", follow_redirects=False)
+    assert page.status_code == 200
+    boot = c.post("/bootstrap", data={"token": auth_tok},
+                  follow_redirects=False)
+    assert boot.status_code == 303
+    r = c.post("/api/update", json={"target_sha": "b" * 40},
+               headers={"Sec-Fetch-Site": "same-origin"})
     assert r.status_code == 200
     store.close()

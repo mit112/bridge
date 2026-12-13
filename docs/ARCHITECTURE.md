@@ -52,9 +52,9 @@ FastAPI + Jinja2 + Server-Sent Events, plain CSS and hand-written JavaScript. No
 build step, no `node_modules`, no frontend framework. Python pinned via `uv`.
 Runtime deps are `fastapi`, `uvicorn`, and `jinja2`; the CLI talks to the server
 over stdlib `urllib`, not a dependency; `sqlite3` is from the stdlib. Server
-binds to `127.0.0.1` with no authentication — it is a single-user local tool, and
-LAN exposure is deliberately out of scope (an unauthenticated session-launcher
-must not be reachable off the loopback).
+binds to `127.0.0.1` and is gated by a loopback token (see *Authentication*
+below) — it is a single-user local tool, and LAN exposure is deliberately out
+of scope (a session-launcher must not be reachable off the loopback at all).
 
 The API boundary between server and UI is clean, so the frontend is a contained
 piece: server-rendered Jinja fragments, swapped into a persistent shell by a
@@ -144,6 +144,11 @@ Each unit has one job, a typed interface, and independent tests.
   first-run setup (config, LaunchAgent, handoff command) and the one pinned-SHA
   update primitive the CLI and panel button share; `diagnose` renders a
   read-only snapshot for a bug report — no database, no mutation, no network.
+- **`auth`** — the panel token file (`~/.bridge/auth-token`, 0600 in a 0700
+  directory, O_EXCL create-or-read), the signed session cookie derived from
+  it (HMAC, so it survives restarts), the one-time bootstrap exchange
+  credential, and the verify-then-send probe HMAC. A SEPARATE secret from
+  `update`'s token; never rendered anywhere.
 
 ## The incremental indexer
 
@@ -310,6 +315,78 @@ Every surface stays live without a manual refresh:
   files the watcher already knows changed.
 - Navigation uses a persistent shell (no full-page reload between routes); route
   bodies are swapped into a single scroll container.
+
+## Authentication
+
+The panel spawns sessions — including with `permission_mode:
+bypassPermissions` — so it is a code-executing loopback tool, not a dashboard.
+Layer 1 (loopback bind + Host pin `api._loopback_host_only` + Origin check
+`api._same_origin_writes_only`) stops browsers from other origins but not
+another OS user, a sandboxed app with egress, or a port-squatter impersonating
+the panel to `bridge resume`. Layer 2 is a file token, checked by an inner
+middleware (`api._require_auth`, declared first so it runs last — layer-1
+refusals keep their shape):
+
+- **`~/.bridge/auth-token`** — `secrets.token_urlsafe(32)`, created O_EXCL
+  0600 in a 0700 directory, chmod'd on every load. A separate secret from
+  `update`'s token (which owns only `/api/update`, bounded by the pinned-SHA
+  and Sec-Fetch-Site legs); the auth token is never rendered into any page,
+  meta tag, or JS global. (The old scrapable `<meta name="bridge-update-token">`
+  is deleted: serving a bearer from an unauthenticated page proves nothing.)
+- **Bootstrap** — `bridge auth-url` prints `http://127.0.0.1:<port>/bootstrap#<token>`.
+  The token rides the URL **fragment**, which browsers never send to the
+  server, so it cannot land in uvicorn's access log (a `?token=` query would
+  be logged verbatim) or a Referer header. The standalone bootstrap page
+  exchanges it for a signed, 120-second, single-use credential
+  (`auth.exchange_credential`, consumed atomically under a lock); POSTing
+  that mints the cookie and redirects to `/`. Garbage tokens mint nothing.
+- **Cookie** — `bridge_session`, an HMAC of the file token (never the token
+  itself, never per-process state, so it survives restarts and self-update
+  reinstalls): `HttpOnly; Path=/; SameSite=Lax; Max-Age=one year`. Lax rather
+  than Strict so mail/chat click-through works; the residual is covered by
+  the Origin check on writes. No `Secure` (plain-http loopback). Hosts are
+  canonicalised: any accepted loopback hostname (`localhost`, `[::1]`)
+  redirects its bootstrap onto `127.0.0.1`, where the cookie is minted.
+- **Gate** — every route except `/bootstrap`, `/api/auth-probe`, and
+  `/api/hooks` requires the cookie or `Authorization: Bearer <auth token>`
+  (`secrets.compare_digest`, constant-time). Unauthenticated HTML gets a
+  minimal sign-in page (which never prints the token and names
+  `bridge auth-url`); `/api/*` and `/events` get 401 JSON. `/events`
+  authenticates by cookie — `EventSource` cannot send headers, which is why
+  the cookie form exists beside the header form. `/api/update` dual-accepts
+  at the gate (its bearer is the UPDATE token) and the route's own leg then
+  decides: update bearer OR session cookie may authorize; the auth bearer
+  alone may not, so the two secrets are never conflated.
+- **Verify-then-send** — before any CLI call sends the long-lived bearer,
+  `cli._verify_panel` POSTs a fresh nonce to `/api/auth-probe` and
+  constant-time-verifies the panel's `HMAC(token, nonce)`. A squatter on the
+  port who does not hold the token file cannot forge it, so the bearer is
+  never harvested unverified. Failure semantics per command contract:
+  `handoff` spools (unreachable-equivalent, exit 0); `launch`/`resume` fail
+  loud (exit 1) before claiming anything. The inventoried probes
+  (`bridge index`'s `/api/refresh`, setup's `/api/diagnostics`) run the same
+  funnel via `__main__._verified_panel_headers`.
+- **401/403 spool carve-out** — `bridge handoff` routes payload refusals
+  (422) to `rejected/` (never drained, poison-pill rationale), but an auth
+  refusal (401/403) spools for retry instead: it means "this install's token
+  file and the panel disagree", not "this payload is bad", and the boot
+  drain ingests spooled handoffs with no HTTP at all. **Deploy discipline:
+  install the fixed CLI before enabling panel auth — never panel-first.**
+- **`/api/hooks` exemption** — Claude Code's http-hook dispatcher CAN send a
+  header, but the handler contract is "always answer 200" and needs_input
+  has no other source: a 401 would silently drop the waiting-on-human signal
+  if a settings migration missed. Residual risk is a forged 10-minute
+  in-memory overlay that nothing persists or launches from and the liveness
+  sensor reconciles away. The emitted hook shape stays headerless; hook
+  detection (type+url) remains correct either way. If header auth is ever
+  adopted here, the `$VAR` credential-guard in the dispatcher is the
+  unverified residual to pin down first.
+- **Limits, honestly** — a same-uid squatter wins (it reads the 0600 file
+  directly); that was true before and nothing is lost. The probe closes the
+  other-uid/accidental window, the only one where at-rest 0600 buys anything.
+  TLS is disproportionate for single-user loopback (no CA to trust, no
+  hostname to verify); per-request signing is likewise disproportionate
+  (the probe already proves the listener before each call).
 
 ## Launching a session
 

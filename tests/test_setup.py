@@ -134,11 +134,25 @@ def test_configured_port_is_none_when_config_is_malformed(home, monkeypatch):
 
 
 def test_bridge_is_serving_true_for_a_bridge_diagnostics_response(monkeypatch):
+    import json as _json
     import urllib.request
 
+    import bridge.auth as _auth
+
     payload = b'{"live": "ok", "live_source": "registry", "spool_depth": 0}'
-    monkeypatch.setattr(urllib.request, "urlopen",
-                        lambda *a, **k: _FakeResp(200, payload))
+    token = _auth.read_or_create_token()
+
+    def fake_urlopen(req, *a, **k):
+        # The verify-then-send probe is answered with a correct HMAC (it is
+        # part of `_bridge_is_serving` now); everything else gets diagnostics.
+        url = req.full_url if hasattr(req, "full_url") else str(req)
+        if "auth-probe" in url:
+            body = _json.loads(req.data)
+            return _FakeResp(200, _json.dumps(
+                {"hmac": _auth.probe_hmac(token, body["nonce"])}).encode())
+        return _FakeResp(200, payload)
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
     assert setup._bridge_is_serving(8787) is True
 
 

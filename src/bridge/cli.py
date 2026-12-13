@@ -46,7 +46,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-from bridge import __version__, configure_logging, spool
+from bridge import __version__, auth as auth_token_mod, configure_logging, spool
 from bridge.config import ConfigError, load
 from bridge.models import Handoff
 
@@ -57,15 +57,87 @@ def _base(cfg) -> str:
     return f"http://127.0.0.1:{cfg.port}"
 
 
+class UnverifiedPanel(Exception):
+    """The listener on the panel's port did not prove possession of the
+    token file (or did not answer at all).
+
+    Raised by `_verify_panel` and caught by callers exactly like a
+    connection failure: `handoff` spools (unreachable-equivalent), `launch`/
+    `resume` fail loud before claiming anything. Raising a dedicated type --
+    rather than returning a status -- is what keeps a squatter's garbage
+    HMAC from being mistaken for a reachable panel's refusal."""
+
+
+def _verify_panel(base: str, token: str, timeout: float) -> None:
+    """Prove the listener holds the token file, BEFORE sending it anything.
+
+    A fresh nonce per call: the panel answers `HMAC(token, nonce)` and this
+    client constant-time-verifies it. A squatter without the file cannot
+    forge the answer, so the long-lived bearer is never harvested by an
+    impostor listening on the port. Raises `UnverifiedPanel` on any failure
+    (wrong HMAC, bad status, timeout, malformed body) -- fail closed.
+    """
+    import secrets as _secrets
+
+    nonce = _secrets.token_urlsafe(24)
+    probe_data = json.dumps({"nonce": nonce}).encode("utf-8")
+    probe_req = urllib.request.Request(
+        f"{base}/api/auth-probe", data=probe_data, method="POST",
+        headers={"Content-Type": "application/json"})
+    # Carry the underlying reason on the exception (`__cause__` via `from`)
+    # so callers can isinstance-check `ConnectionRefusedError` -- the one
+    # outcome proving nothing is listening -- instead of matching message
+    # text. `_defer_index_to_server` relies on exactly this distinction.
+    try:
+        with urllib.request.urlopen(probe_req, timeout=timeout) as resp:
+            raw = resp.read()
+            status = resp.status
+    except urllib.error.URLError as exc:
+        reason = exc.reason if isinstance(exc.reason, BaseException) else exc
+        raise UnverifiedPanel(f"auth probe failed: {exc}") from reason
+    except Exception as exc:  # noqa: BLE001 - any other failure is unverified
+        raise UnverifiedPanel(f"auth probe failed: {exc}") from exc
+    if status != 200:
+        raise UnverifiedPanel(f"auth probe returned {status}")
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError as exc:
+        raise UnverifiedPanel("auth probe returned malformed JSON") from exc
+    expected = auth_token_mod.probe_hmac(token, nonce)
+    presented = body.get("hmac") if isinstance(body, dict) else None
+    if not isinstance(presented, str) or not _secrets.compare_digest(presented, expected):
+        raise UnverifiedPanel("auth probe HMAC mismatch")
+
+
 def _request(method: str, url: str, payload=None, timeout: float = TIMEOUT):
     """Return `(status, body)` for any HTTP reply.
 
     Only connection-level failures raise, so a 5xx and a refused connection are
     handled by the same branch in the caller without one masquerading as the
     other.
+
+    Credential-bearing calls run the verify-then-send funnel first: prove
+    the listener holds the token file (`_verify_panel`), THEN attach the
+    bearer. A failed verification raises `UnverifiedPanel` -- callers treat
+    it as panel-down (handoff spools; launch/resume fail loud before
+    claiming), never as a payload refusal.
     """
     data = None
     headers = {}
+    # The panel's token (read from the file, never minted client-side -- see
+    # `auth.read_token`): without it every route 401s, and a 401 handoff
+    # would spool-retry forever instead of landing. Absent file (no panel
+    # has ever run here) simply sends no header, preserving the
+    # spool-on-unreachable contract below.
+    token = auth_token_mod.read_token()
+    if token:
+        # Verify-then-send: the base is the scheme+host+port of `url`.
+        from urllib.parse import urlsplit
+
+        parts = urlsplit(url)
+        base = f"{parts.scheme}://{parts.netloc}"
+        _verify_panel(base, token, timeout)
+        headers["Authorization"] = f"Bearer {token}"
     if payload is not None:
         data = json.dumps(payload).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -236,7 +308,7 @@ def cmd_handoff(args, cfg) -> int:
             print(f"bridge: handoff {h.id} queued for {h.project_path}",
                   file=sys.stderr)
             return 0
-        if 400 <= status < 500:
+        if 400 <= status < 500 and status not in (401, 403):
             # The server understood this request and refused it, so re-sending
             # the identical bytes at every boot forever is not a recovery, it
             # is a permanent poison pill at the head of the spool. The payload
@@ -244,11 +316,21 @@ def cmd_handoff(args, cfg) -> int:
             # it -- and the server's own words go to stderr, which lands in the
             # transcript so the session can see why. Still exit zero: a session
             # must never fail because of Bridge.
+            #
+            # 401/403 are carved out: an auth refusal means "this install's
+            # token file and the panel disagree" (a half-finished upgrade),
+            # not "this payload is bad". Parking it in `rejected/` would lose
+            # queue membership for bytes the boot drain can ingest with no
+            # HTTP at all (`spool.drain` writes straight to the store, and
+            # `HandoffIn` validation quarantines genuinely bad payloads
+            # there) -- so it falls through and spools for retry, exactly as
+            # an unreachable panel does. Payload refusals (422) keep the
+            # poison-pill park above.
             return _reject(h, cfg, status, body)
         # A 5xx is the server failing, not refusing, so it spools and retries
         # exactly as an unreachable panel does.
         reason = f"server returned {status}"
-    except Exception as exc:  # noqa: BLE001 - refused, timed out, DNS, anything
+    except Exception as exc:  # noqa: BLE001 - refused, timed out, DNS, anything; UnverifiedPanel (squatter) spools here too
         reason = f"{type(exc).__name__}: {exc}"
 
     try:
@@ -443,25 +525,6 @@ def cmd_launch(args, cfg) -> int:
     return 0
 
 
-def _execable(argv) -> bool:
-    """Whether an argv from the panel is one this command will become.
-
-    The panel is local and already supplies the prompt bytes every launch runs,
-    so this is not a trust boundary the way a network response would be. It is
-    still a bigger step to *exec* what the server said than to print it, and the
-    check costs three lines: every element a string, and `argv[0]` an executable
-    file actually named `claude`. A malformed or unexpected response then fails
-    loudly instead of running something nobody asked for.
-    """
-    return (
-        isinstance(argv, list)
-        and len(argv) >= 2
-        and all(isinstance(a, str) for a in argv)
-        and os.path.basename(argv[0]) == "claude"
-        and os.access(argv[0], os.X_OK)
-    )
-
-
 def cmd_resume(args, cfg) -> int:
     """Run this project's newest queued handoff in THIS terminal.
 
@@ -550,11 +613,34 @@ def cmd_resume(args, cfg) -> int:
         # is either this banner, the invalid-argv refusal below, or the exec
         # itself -- so a consumed-but-unjournalled handoff would otherwise
         # resume (or be refused) in total silence about the resurrection
-        # risk it now carries. Before `_execable`, so the refused path says
-        # it too: on that path nothing execs, and this stderr line is the
-        # only place the note could ever appear.
+        # risk it now carries. Before the pin check below, so the refused
+        # path says it too: on that path nothing execs, and this stderr line
+        # is the only place the note could ever appear.
         print(f"bridge resume: note: {result['note']}", file=sys.stderr)
-    if not _execable(argv):
+    # The argv[0] pin: argv[0] must BE this machine's `claude` (`which`),
+    # realpath-equal -- not merely an executable file named `claude`, which
+    # a port-squatter impersonating the panel could plant anywhere and have
+    # `execv` run in the user's terminal. realpath on both sides so a
+    # symlink to the real binary passes and a bare "claude" (resolved
+    # against the caller's PATH, which the panel cannot see) does not. The
+    # handoff is already consumed, so a mismatch refuses with the
+    # prompt-follows contract, never losing it.
+    _pinned = shutil.which("claude")
+    if (not argv or not isinstance(argv[0], str)
+            or _pinned is None
+            or os.path.realpath(argv[0]) != os.path.realpath(_pinned)):
+        print(f"bridge resume: the panel returned an argv whose executable is "
+              f"not this machine's claude: {argv[:1]}\n"
+              f"bridge resume: the handoff was already consumed, so the prompt "
+              f"follows and is not lost:\n{prompt}", file=sys.stderr)
+        return 1
+    # Shape legs (the pin proved identity, but the argv must still be a
+    # well-formed list of strings pointing at an executable file).
+    # NOTE: there is deliberately no basename leg -- a pin-passing symlink
+    # whose own name is not `claude` is the real binary and must exec.
+    if not (isinstance(argv, list) and len(argv) >= 2
+            and all(isinstance(a, str) for a in argv)
+            and os.access(argv[0], os.X_OK)):
         print(f"bridge resume: the panel returned an argv this command will "
               f"not exec: {argv[:1]}\n"
               f"bridge resume: the handoff was already consumed, so the prompt "
@@ -602,12 +688,42 @@ def cmd_status(args, cfg) -> int:
 
 
 def cmd_open(args, cfg) -> int:
-    url = _base(cfg)
+    # Opens the BOOTSTRAP URL, not the bare panel: a fresh browser has no
+    # cookie, and the bare URL would land on the sign-in page with no way
+    # forward. The token rides the fragment the panel's exchange consumes.
+    url = _bootstrap_url(cfg)
     try:
         subprocess.run(["/usr/bin/open", url], check=False)
     except OSError as exc:
         print(f"bridge open: {exc}; the panel is at {url}", file=sys.stderr)
         return 1
+    return 0
+
+
+def _bootstrap_url(cfg) -> str:
+    """The one-time sign-in URL, token in the FRAGMENT (never sent to the
+    server as a query, so access logs cannot record it). Shared by
+    `bridge auth-url`'s print and `--open`."""
+    token = auth_token_mod.read_or_create_token()
+    return f"{_base(cfg)}/bootstrap#{token}"
+
+
+def cmd_auth_url(args, cfg) -> int:
+    """Print (and optionally open) the bootstrap URL.
+
+    The recovery path for an expired cookie: the sign-in page names this
+    command instead of printing the token, so recovering never means
+    spelunking `~/.bridge/` by hand. The URL is printed to STDOUT (it is the
+    command's whole output, like `bridge next`'s prompt) and nothing else is
+    written there."""
+    url = _bootstrap_url(cfg)
+    if getattr(args, "open", False):
+        try:
+            subprocess.run(["/usr/bin/open", url], check=False)
+        except OSError as exc:
+            print(f"bridge auth-url: {exc}", file=sys.stderr)
+            return 1
+    print(url)
     return 0
 
 
@@ -803,6 +919,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("open", help="open the panel in a browser")
 
+    au = sub.add_parser(
+        "auth-url", help="print the one-time sign-in URL for this browser")
+    au.add_argument("--open", action="store_true",
+                    help="also open it in the default browser")
+
     su = sub.add_parser("setup", help="interactive first-time setup")
     su.add_argument("--launchd-only", action="store_true",
                     help="regenerate and reinstall only the LaunchAgent plist")
@@ -838,6 +959,7 @@ HANDLERS = {
     "update": cmd_update,
     "diagnose": cmd_diagnose,
     "open": cmd_open,
+    "auth-url": cmd_auth_url,
 }
 
 

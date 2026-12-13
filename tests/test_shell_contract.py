@@ -303,7 +303,9 @@ def test_update_banner_scaffold_and_copy_command_ship_in_base():
     html = (TEMPLATES / "base.html").read_text()
     assert 'id="update-banner"' in html            # present but hidden until behind
     assert "bridge update" in html                  # copy-able fallback command
-    assert 'name="bridge-update-token"' in html     # token available to the JS
+    # The auth packet deleted the scrapable meta token: the button rides the
+    # HttpOnly cookie, so no secret reaches the JS layer at all.
+    assert 'name="bridge-update-token"' not in html
     assert '<script src="/static/update.js"' in html
 
 
