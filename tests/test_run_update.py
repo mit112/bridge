@@ -30,6 +30,17 @@ def test_run_update_uv_success(monkeypatch, tmp_path):
     assert f"git+{U.REPO_URL[:-4]}@{'b' * 40}" in " ".join(calls[0])
 
 
+def test_run_update_reports_installer_failure(monkeypatch, tmp_path):
+    """A non-zero installer exit is a failed transaction, never a success:
+    reporting ok=True here would mark the update done (and, via the launchagent
+    flow, write "current" reconnect state) for a package that did not install."""
+    _stub(monkeypatch, tmp_path, installer_exit=1)
+    res = U.run_update("b" * 40)
+    assert res.ok is False
+    assert res.exit_status == 1
+    assert "exited 1" in (res.error or "")
+
+
 def test_run_update_rolls_back_on_mismatch(monkeypatch, tmp_path):
     calls = _stub(monkeypatch, tmp_path, verify=False)
     res = U.run_update("b" * 40)
