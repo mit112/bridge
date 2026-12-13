@@ -795,7 +795,7 @@ def test_resume_will_not_exec_an_argv_that_is_not_claude(
 
 
 def test_resume_prints_the_panels_note_even_when_the_argv_is_refused(
-    monkeypatch, tmp_path, fake_server, execs, capsys
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
 ):
     """N1 twin of `test_resume_prints_the_panels_note_before_it_execs`: the
     consumed handoff's unjournalled note must survive the invalid-argv
