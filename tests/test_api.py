@@ -3336,6 +3336,55 @@ def test_schedule_create_rejects_a_handoff_from_a_different_project(client):
     assert store.get_handoff("h1")["status"] == "queued"
 
 
+def test_schedule_from_a_handoff_inherits_its_suggested_model_and_effort(client):
+    """The panel's schedule form carries only when + mode, so a schedule
+    authored from a queued handoff used to lose that handoff's suggested
+    model/effort and fire at the CLI defaults instead. Mirrors
+    `bridge resume` (`args.model or h["suggested_model"]`): the suggestion
+    is the default, the row carries it, and an explicit body value wins.
+    Permission is never copied -- a handoff has none to copy."""
+    c, store, _ = client
+    c.post("/api/handoff", json=body(
+        "h1", suggested_model="claude-opus-5", suggested_effort="high",
+    ))
+
+    r = c.post("/api/schedule", json={
+        "project_path": DEMO, "prompt": "go", "scheduled_for": 1000,
+        "mode": "background", "source_handoff_id": "h1",
+    })
+    assert r.status_code == 201
+    assert r.json()["model"] == "claude-opus-5"
+    assert r.json()["effort"] == "high"
+    assert r.json()["permission_mode"] is None
+    stored = store.get_scheduled_run(r.json()["id"])
+    assert stored["model"] == "claude-opus-5"
+    assert stored["effort"] == "high"
+
+    explicit = c.post("/api/schedule", json={
+        "project_path": DEMO, "prompt": "go", "scheduled_for": 1000,
+        "mode": "background", "source_handoff_id": "h1",
+        "model": "sonnet", "effort": "low",
+    })
+    assert explicit.status_code == 201
+    assert explicit.json()["model"] == "sonnet"
+    assert explicit.json()["effort"] == "low"
+
+
+def test_schedule_without_a_source_handoff_keeps_null_model_and_effort(client):
+    """No source handoff means nothing was suggested: the row keeps its
+    NULLs rather than gaining a fabricated default."""
+    c, store, _ = client
+    r = c.post("/api/schedule", json={
+        "project_path": DEMO, "prompt": "go", "scheduled_for": 1000,
+        "mode": "background",
+    })
+    assert r.status_code == 201
+    assert r.json()["model"] is None
+    assert r.json()["effort"] is None
+    stored = store.get_scheduled_run(r.json()["id"])
+    assert stored["model"] is None and stored["effort"] is None
+
+
 def test_schedule_create_rejects_an_out_of_range_scheduled_for(client):
     c, store, _ = client
     r = c.post("/api/schedule", json={"project_path": DEMO, "prompt": "go",

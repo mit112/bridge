@@ -59,13 +59,29 @@ def build_router(
                     detail="handoff belongs to a different project",
                 )
         permission_mode = body.permission_mode
+        # A schedule authored from a handoff inherits that handoff's suggested
+        # model/effort when the caller sent none -- the same default
+        # `bridge resume` applies at `cli.py` (`args.model or
+        # h["suggested_model"]`). Without it the panel form (when + mode only)
+        # fired at whatever the CLI defaults to, and the authoring session's
+        # suggestion was dropped at the exact moment it was acted on. An
+        # explicit body value always wins. Permission is NOT copied: a
+        # handoff carries none (`Handoff` has no such field), and arming one
+        # from an authored brief is a separate decision.
+        model = body.model
+        effort = body.effort
+        if body.source_handoff_id is not None:
+            if model is None:
+                model = source["suggested_model"]
+            if effort is None:
+                effort = source["suggested_effort"]
         job = ScheduledRun(
             id=str(uuid4()),
             project_path=project_path,
             prompt=body.prompt,
             summary=body.summary,
-            model=body.model,
-            effort=body.effort,
+            model=model,
+            effort=effort,
             mode=body.mode,
             permission_mode=permission_mode,
             source_handoff_id=body.source_handoff_id,
