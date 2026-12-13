@@ -28,13 +28,15 @@ jobs:
           python-version: "3.13"
 
       # A real DOM-adjacent slice of the JS test lane (test_morph.py,
-      # test_static_js.py, test_swap_lifecycle.py, test_liverefresh.py,
-      # test_shell_contract.py) shells out to `node` and self-skips when it
-      # is absent -- a skip that is silent, not a failure. `macos-latest`
-      # happens to ship Node today, so this lane has only ever run by
-      # accident of the runner image, never because CI guaranteed it. Pin it
-      # explicitly so a future runner-image change can't quietly turn the
-      # ~240-test JS lane into no-ops with a green checkmark.
+      # test_static_js.py, test_swap_lifecycle.py, test_liverefresh.py)
+      # shells out to `node` and self-skips when it is absent -- a skip that
+      # is silent, not a failure. (test_shell_contract.py rides along in
+      # this lane's runs but asserts structurally; it never shells out.)
+      # `macos-latest` happens to ship Node today, so this lane has only
+      # ever run by accident of the runner image, never because CI
+      # guaranteed it. Pin it explicitly so a future runner-image change
+      # can't quietly turn the ~200-test node-gated slice into no-ops with
+      # a green checkmark.
       - name: Install Node (required by the JS test lane)
         uses: actions/setup-node@v4
         with:

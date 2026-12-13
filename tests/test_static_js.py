@@ -50,8 +50,8 @@ NODE_TIMEOUT_S = 60
 
 
 def test_node_is_present_for_the_js_lane():
-    """217 tests collected across the 7 lane files, 203 of them gated on node
-    (200 gated defs: 137 here, 60 module-gated across the other five lane
+    """220 tests collected across the 7 lane files, 205 of them gated on node
+    (202 gated defs: 139 here, 60 module-gated across the other five lane
     files, 3 view-transition swaps), shell out to node and skip silently
     without it; the only thing that ever turned that red was three ungated
     tests in test_view_transitions.py dying on an opaque TypeError from

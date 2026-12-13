@@ -115,7 +115,7 @@ Each unit has one job, a typed interface, and independent tests.
 - **`filters`** — the Jinja filters and globals every render surface shares, so
   a caller that only formats a value never imports the route module.
 - **`launcher`** — `(project, prompt, model, effort, mode)` → a spawned session.
-- **`cli` / `__main__`** — the `bridge` CLI: a thin, stateless HTTP client.
+- **`cli`** — the `bridge` CLI: a thin, stateless HTTP client.
 - **`spool` / `schedspool`** — on-disk durability queues (see *Durability*).
 - **`scheduler` / `schedule_view`** — scheduled sessions.
 - **`notify` / `watcher`** — push-based liveness (see *Liveness*).
