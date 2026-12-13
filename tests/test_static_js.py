@@ -50,8 +50,8 @@ NODE_TIMEOUT_S = 60
 
 
 def test_node_is_present_for_the_js_lane():
-    """212 tests collected across the 7 lane files, 198 of them gated on node
-    (195 gated defs: 132 here, 60 module-gated across the other five lane
+    """217 tests collected across the 7 lane files, 203 of them gated on node
+    (200 gated defs: 137 here, 60 module-gated across the other five lane
     files, 3 view-transition swaps), shell out to node and skip silently
     without it; the only thing that ever turned that red was three ungated
     tests in test_view_transitions.py dying on an opaque TypeError from
@@ -68,7 +68,7 @@ def test_node_is_present_for_the_js_lane():
     assert resolved is not None, (
         "node was not found (PATH or any of "
         + ", ".join(NODE_CANDIDATES)
-        + ") — the ~195-test JS lane (test_static_js, test_swap_lifecycle, "
+        + ") — the ~200-test JS lane (test_static_js, test_swap_lifecycle, "
         "test_morph, test_liverefresh, test_live_fanout, test_minidom_ops, "
         "test_view_transitions) would silently skip and `make check` would "
         "report a green gate that never ran those tests. Install node "
