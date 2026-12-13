@@ -32,6 +32,11 @@ log = logging.getLogger(__name__)
 # the "no panel is running" case -- fails immediately and never reaches it.
 SERVER_INDEX_TIMEOUT = 300.0
 
+# Short, unlike the index timeout above: this only asks whether anything
+# answers, it does not wait for work. A slow panel that misses the deadline
+# reads as "unknown" and fails closed -- refused, not opened around.
+PANEL_PROBE_TIMEOUT = 5.0
+
 
 def _defer_index_to_server(cfg) -> dict | None:
     """Ask a running panel to reindex; None when there is no panel to ask.
@@ -77,6 +82,55 @@ def _defer_index_to_server(cfg) -> dict | None:
     except ValueError:
         return {}
     return (body.get("refresh") or {}).get("stats") or {}
+
+
+def _panel_answers(cfg) -> bool | None:
+    """Whether something answers on the panel's port: True, False, or None.
+
+    `False` only on a refused connection -- the one outcome that proves
+    nothing is listening. `None` is the fail-closed middle: something
+    answered, or did not answer cleanly enough to prove otherwise. Mirrors
+    `_defer_index_to_server`'s rule, for commands that have no panel endpoint
+    to delegate to and can only refuse.
+    """
+    url = f"http://127.0.0.1:{cfg.port}/"
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=PANEL_PROBE_TIMEOUT) as resp:
+            resp.read(1)
+        return True
+    except urllib.error.HTTPError:
+        return True
+    except urllib.error.URLError as exc:
+        if isinstance(exc.reason, ConnectionRefusedError):
+            return False
+        return None
+    except OSError:
+        return None
+
+
+def _refuse_backfill_while_panel_up(cfg) -> bool:
+    """Refuse `backfill` before the Store opens, when a panel is up.
+
+    `backfill.run` journals each handoff and then ingests it through the
+    Store -- there is no separable spool-only path to leave running -- and
+    the panel has no backfill endpoint to delegate to, so while a panel
+    answers the only sole-writer-safe answers are refuse-with-guidance or
+    nothing at all. Returns True when the caller must not open the Store.
+    """
+    answers = _panel_answers(cfg)
+    if answers is False:
+        return False
+    if answers is True:
+        print(f"bridge backfill: a panel is serving on port {cfg.port}; "
+              "backfill writes through the database the panel owns, so stop "
+              "the panel and re-run backfill locally",
+              file=sys.stderr)
+    else:
+        print(f"bridge backfill: could not confirm no panel is serving on "
+              f"port {cfg.port}; not opening the database as a second writer",
+              file=sys.stderr)
+    return True
 
 
 def _serve_lock_path(cfg) -> Path:
@@ -151,6 +205,9 @@ def run_db_command(argv: list[str] | None = None) -> int:
         if served is not None:
             print(json.dumps(served, indent=2))
             return 0
+
+    if args.cmd == "backfill" and _refuse_backfill_while_panel_up(cfg):
+        return 2
 
     # Held for the whole serve, and taken BEFORE the Store is constructed:
     # Store() itself executes SCHEMA and the additive COLUMN_MIGRATIONS
