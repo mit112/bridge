@@ -218,6 +218,21 @@ def cmd_handoff(args, cfg) -> int:
             },
         )
         if 200 <= status < 300:
+            if isinstance(body, dict) and body.get("journaled") is False:
+                # Queued in the panel's database but not in its journal, so
+                # the row is live yet unrebuildable: a database loss would
+                # lose this prompt with nothing left to replay (the spool
+                # only replays what reached `drained/`). A plain "queued"
+                # here would claim a durability the write never achieved --
+                # the same false success `schedule.js` warns about -- so
+                # this replaces that line, loudly. Still exit zero: a
+                # session must never fail because of Bridge, and the row
+                # IS queued and launchable; the warning is the surfacing.
+                print(f"bridge: handoff {h.id} for {h.project_path} is "
+                      "queued, but not saved durably — a database reset "
+                      "could lose it",
+                      file=sys.stderr)
+                return 0
             print(f"bridge: handoff {h.id} queued for {h.project_path}",
                   file=sys.stderr)
             return 0

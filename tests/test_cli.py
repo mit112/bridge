@@ -830,6 +830,30 @@ def test_handoff_counts_uncommitted_files_at_capture_time(
     assert fake_server["posts"][0]["created_dirty"] == 2
 
 
+def test_handoff_warns_loudly_when_the_panel_did_not_journal_it(
+    monkeypatch, tmp_path, fake_server, capsys
+):
+    """A 201 with `journaled: false` means the row exists but nothing can
+    rebuild it: `rebuild_if_empty` replays only `drained/` records, and the
+    swallow in `post_handoff` means no file ever landed there.
+
+    The CLI used to print the same plain "queued" line as the journalled
+    case, so a session reported success for a capture a database loss would
+    silently erase. It still exits zero -- a session must never fail because
+    of Bridge, and the row IS queued and launchable -- but the line must
+    replace "queued", not accompany it: `/handoff` treats a stderr claiming
+    queued as Done, and this is not a durability that has been achieved.
+    """
+    fake_server["code"] = 201
+    fake_server["post_body"] = {"id": "x", "project_id": 1, "journaled": False}
+    code, _ = run_handoff(monkeypatch, tmp_path, fake_server["port"])
+    out = capsys.readouterr()
+    assert code == 0
+    assert "queued for" not in out.err
+    assert "not saved durably" in out.err
+    assert "database reset could lose it" in out.err
+
+
 def test_handoff_outside_a_git_repo_records_no_fingerprint_and_still_succeeds(
     monkeypatch, tmp_path, fake_server
 ):
