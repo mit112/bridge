@@ -1,34 +1,21 @@
 # The named gate. `make check` is what "green" means for this repo -- not a
 # subset of the suite, and not "the tests I happened to run".
-.PHONY: check mutate
+.PHONY: check mutate mutate-selftest
 
 check:
 	uv run --extra dev pytest -q
 
 # The falsification harness: mutate the implementation and confirm the tests
-# that claim to guard it actually fail. `--spec` takes one file at a time, so
-# this loops; `set -e` inside the shell fragment stops at the first spec whose
-# mutations were not all caught.
+# that claim to guard it actually fail. `tools/mutate.py` runs the
+# harness-selftest spec first and asserts its verdicts (one CAUGHT, one
+# SURVIVED) -- a harness that can no longer tell the difference fails here
+# instead of silently reporting every other spec green. It then loops every
+# other spec without stopping at the first survivor, so one unguarded
+# behaviour never hides the others.
 mutate:
-	@# Every spec, and it does NOT stop at the first survivor: knowing that one
-	@# behaviour is unguarded is not a reason to stop reporting the others.
-	@#
-	@# `harness-selftest.json` is run apart from the rest because it is designed
-	@# to produce a survivor -- a mutation nothing asserts on, proving the
-	@# harness can still tell the difference. `falsify` exits non-zero whenever
-	@# anything survives, so leaving that spec in the loop made this target
-	@# abort on its sixth file, every time, and report the harness working as
-	@# evidence that it was broken.
-	@echo "== harness self-check (one mutation MUST survive)"
-	@-uv run tools/falsify.py --spec tools/mutations/harness-selftest.json
-	@echo
-	@failed=""; \
-	for spec in tools/mutations/*.json; do \
-		case "$$spec" in *harness-selftest.json) continue;; esac; \
-		echo "== $$spec"; \
-		uv run tools/falsify.py --spec "$$spec" || failed="$$failed $$spec"; \
-	done; \
-	if [ -n "$$failed" ]; then \
-		echo; echo "specs with a surviving mutation:$$failed"; exit 1; \
-	fi; \
-	echo; echo "every mutation caught"
+	@uv run python tools/mutate.py
+
+# Just the harness self-check: fast enough to gate CI's required `test` job.
+# Exits 0 only when the self-test produces "1 caught / 1 survived".
+mutate-selftest:
+	@uv run python tools/mutate.py --selftest
