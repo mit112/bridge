@@ -3393,6 +3393,32 @@ def test_schedule_create_rejects_an_out_of_range_scheduled_for(client):
     assert store.scheduled_runs() == []
 
 
+def test_patch_schedule_rejects_a_blank_prompt(client):
+    """schedule.js refuses a blank prompt client-side; the server must not
+    accept through the API what the panel refuses -- a whitespace-only PATCH
+    would otherwise overwrite a good prompt with nothing a 3am run could
+    act on, leaving the row untouched here."""
+    c, store, _ = client
+    jid = c.post("/api/schedule", json={"project_path": DEMO, "prompt": "x",
+        "scheduled_for": 1000, "mode": "background"}).json()["id"]
+
+    for blank in ("", "   ", " \t\n"):
+        r = c.patch(f"/api/schedule/{jid}", json={"prompt": blank})
+        assert r.status_code == 422, blank
+        assert store.get_scheduled_run(jid)["prompt"] == "x"
+
+
+def test_schedule_create_rejects_a_blank_prompt(client):
+    """Same refusal at the create edge (`ScheduleIn` shares the validator):
+    a blank-prompt schedule must never come into existence."""
+    c, store, _ = client
+    for blank in ("", "   "):
+        r = c.post("/api/schedule", json={"project_path": DEMO, "prompt": blank,
+            "scheduled_for": 1000, "mode": "background"})
+        assert r.status_code == 422, blank
+    assert store.scheduled_runs() == []
+
+
 def test_patch_schedule_rejects_an_explicit_null_on_a_required_field(client):
     """`{"prompt": null}` is INCLUDED by `model_dump(exclude_unset=True)`
     because the key was present, unlike an omitted field. Writing that `None`

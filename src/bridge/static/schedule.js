@@ -420,7 +420,8 @@ document.addEventListener("click", async (event) => {
       // agree even if the server normalized something. The response echoes
       // the full stored prompt; the preview mirrors the server's own 120-char
       // bound and the option chip rebuilds the "model · effort" text the
-      // macro renders -- including dropping the chip when both are cleared.
+      // macro renders -- including dropping the chip when both are cleared,
+      // and creating it when a previously chipless row gains a model/effort.
       if (row) {
         const preview = row.querySelector("[data-scheduled-prompt-preview]");
         if (preview && typeof data.prompt === "string") {
@@ -429,10 +430,26 @@ document.addEventListener("click", async (event) => {
           preview.setAttribute("title", text);
         }
         const options = row.querySelector("[data-scheduled-options]");
+        const parts = [data.model, data.effort].filter(Boolean);
         if (options) {
-          const parts = [data.model, data.effort].filter(Boolean);
           options.textContent = parts.join(" · ");
           if (!parts.length) options.remove();
+        } else if (parts.length) {
+          // A run authored with neither model nor effort rendered no chip at
+          // all (the macro emits the span only when one is set), so setting
+          // one here has nothing to repaint -- create the chip the macro
+          // would have rendered and put it where it renders: after the
+          // prompt preview, before the status pill.
+          const chip = document.createElement("span");
+          chip.className = "schedule-row__options card__note";
+          chip.setAttribute("data-scheduled-options", "");
+          chip.textContent = parts.join(" · ");
+          const previewEl = row.querySelector("[data-scheduled-prompt-preview]");
+          if (previewEl && previewEl.nextSibling) {
+            row.insertBefore(chip, previewEl.nextSibling);
+          } else {
+            row.appendChild(chip);
+          }
         }
       }
       // The just-saved values become the new baselines, so a second Save of

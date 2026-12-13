@@ -2892,6 +2892,129 @@ def test_schedule_edit_save_sends_only_changed_fields_and_repaints_the_row(tmp_p
     assert got["status"] == "✓ Saved"
 
 
+SCHEDULE_EDIT_SAVE_CREATE_CHIP_HARNESS = """
+globalThis.window = globalThis;
+let clickHandler = null;
+
+const timeEl = {
+  attrs: { "data-scheduled-for": "1000" },
+  setAttribute(name, value) { this.attrs[name] = String(value); },
+  getAttribute(name) { return this.attrs[name] ?? null; },
+  textContent: "",
+};
+const whenInput = {
+  value: "2026-06-01T10:00",
+  defaultValue: "",
+  attrs: { "data-scheduled-epoch": "1000" },
+  setAttribute(name, value) { this.attrs[name] = String(value); },
+  getAttribute(name) { return this.attrs[name] ?? null; },
+};
+const promptField = { value: "old prompt", defaultValue: "old prompt" };
+const modeField = { value: "terminal", defaultValue: "terminal" };
+const modelField = { value: "claude-opus-5", defaultValue: "" };
+const effortField = { value: "", defaultValue: "" };
+const panel = {
+  querySelector(sel) {
+    if (sel === "[data-scheduled-edit-prompt]") return promptField;
+    if (sel === "[data-scheduled-edit-mode]") return modeField;
+    if (sel === "[data-scheduled-edit-model]") return modelField;
+    if (sel === "[data-scheduled-edit-effort]") return effortField;
+    return null;
+  },
+};
+const previewEl = {
+  textContent: "old prompt",
+  attrs: { title: "old prompt" },
+  nextSibling: { id: "status-pill" },
+  setAttribute(name, value) { this.attrs[name] = String(value); },
+  getAttribute(name) { return this.attrs[name] ?? null; },
+};
+const statusNode = { textContent: "" };
+const inserted = [];
+const appended = [];
+const row = {
+  querySelector(sel) {
+    if (sel === "[data-scheduled-for]") return timeEl;
+    if (sel === "[data-scheduled-prompt-preview]") return previewEl;
+    if (sel === "[data-scheduled-options]") return null;  // chipless row
+    return null;
+  },
+  querySelectorAll: () => [],
+  insertBefore(node, ref) { inserted.push({ node, ref }); },
+  appendChild(node) { appended.push(node); },
+};
+
+globalThis.document = {
+  addEventListener(type, fn) { if (type === "click") clickHandler = fn; },
+  createElement(tag) {
+    return {
+      tagName: tag.toUpperCase(),
+      className: "",
+      attrs: {},
+      textContent: "",
+      setAttribute(name, value) { this.attrs[name] = String(value); },
+      getAttribute(name) { return this.attrs[name] ?? null; },
+    };
+  },
+  querySelector(sel) {
+    if (sel === '[data-scheduled-edit-when="j1"]') return whenInput;
+    if (sel === '[data-scheduled-edit-panel="j1"]') return panel;
+    if (sel === '[data-scheduled-job="j1"]') return row;
+    if (sel === '[data-scheduled-status="j1"]') return statusNode;
+    return null;
+  },
+};
+globalThis.fetch = async () => ({
+  ok: true, status: 200,
+  json: async () => ({
+    id: "j1", scheduled_for: 1780308000,
+    prompt: "old prompt", model: "claude-opus-5", effort: null,
+  }),
+});
+
+const fs = require("fs");
+eval(fs.readFileSync(process.argv[2], "utf8"));
+
+const editSave = {
+  getAttribute: () => "j1",
+  closest: (sel) => (sel === "[data-scheduled-edit-save]" ? editSave : null),
+  disabled: false,
+};
+
+clickHandler({ target: editSave }).then(() => {
+  const chip = inserted.length ? inserted[0].node : (appended[0] ?? null);
+  console.log(JSON.stringify({
+    createdCount: inserted.length + appended.length,
+    insertedBeforePill: inserted.length === 1 && inserted[0].ref === previewEl.nextSibling,
+    chipTag: chip ? chip.tagName : null,
+    chipClass: chip ? chip.className : null,
+    chipOptions: chip ? Object.prototype.hasOwnProperty.call(chip.attrs, "data-scheduled-options") : null,
+    chipText: chip ? chip.textContent : null,
+    status: statusNode.textContent,
+  }));
+});
+"""
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_schedule_edit_save_creates_the_options_chip_on_a_chipless_row(tmp_path):
+    """A run authored with neither model nor effort rendered no chip, so the
+    repaint had nothing to write to and a newly set model stayed invisible
+    until the next morph/reload. Save must create the chip the macro would
+    have rendered -- same classes and hook -- after the prompt preview."""
+    got = _run_node(
+        tmp_path, "schedule_edit_save_create_chip.js",
+        SCHEDULE_EDIT_SAVE_CREATE_CHIP_HARNESS, SCHEDULE_JS,
+    )
+    assert got["createdCount"] == 1
+    assert got["insertedBeforePill"] is True
+    assert got["chipTag"] == "SPAN"
+    assert got["chipClass"] == "schedule-row__options card__note"
+    assert got["chipOptions"] is True
+    assert got["chipText"] == "claude-opus-5"
+    assert got["status"] == "✓ Saved"
+
+
 # --- (d) The Scheduled section's cancel handler -----------------------------
 
 SCHEDULE_CANCEL_HARNESS = """

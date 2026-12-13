@@ -154,7 +154,17 @@ class LaunchIn(BaseModel):
 def _validate_prompt_field(value: str | None) -> str | None:
     """Shared by `ScheduleIn` and `SchedulePatch`: map `launcher.LaunchError`
     to a Pydantic `ValueError`, so a NUL or oversize prompt is a 422 at the
-    edge instead of surfacing later, mid-fire, as an uncaught exception."""
+    edge instead of surfacing later, mid-fire, as an uncaught exception.
+
+    Empty-after-strip is refused here too, for the same reason at both edges:
+    the panel already refuses a blank prompt client-side (schedule.js
+    `⚠ Prompt cannot be empty`), and a whitespace-only prompt PATCHed in
+    through the API would otherwise overwrite a good prompt with nothing a
+    3am run could act on. `None` still passes: omission/clear is each
+    caller's own business (SchedulePatch's null rule, ScheduleIn's required
+    field), not this validator's."""
+    if value is not None and not value.strip():
+        raise ValueError("prompt cannot be empty")
     if value is not None:
         try:
             launcher.validate_prompt(value)
