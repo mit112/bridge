@@ -11,7 +11,6 @@ spawn refuses the uninjected form outright.
 
 import inspect
 import subprocess
-from pathlib import Path
 
 import pytest
 
