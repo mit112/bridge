@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from .test_swap_lifecycle import run_js
+from .test_swap_lifecycle import _node, run_js
 
 CSS = Path(__file__).resolve().parent.parent / "src" / "bridge" / "static" / "app.css"
 
@@ -305,6 +305,7 @@ def _run_swap(tmp_path, *, transition: bool, apply_ok: bool = True) -> dict:
     return run_js(body, ["shell.js", "router.js"], tmp_path)
 
 
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
 def test_the_swap_runs_inside_a_same_document_view_transition(tmp_path):
     """Without this the ~150 lines of `::view-transition-*` rules above are
     dead on every click a user actually makes.
@@ -321,6 +322,7 @@ def test_the_swap_runs_inside_a_same_document_view_transition(tmp_path):
     )
 
 
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
 def test_the_swap_still_happens_where_view_transitions_do_not_exist(tmp_path):
     """Firefox has no `document.startViewTransition`. Missing the API must cost
     the animation and nothing else -- an unguarded call would throw into
@@ -332,6 +334,7 @@ def test_the_swap_still_happens_where_view_transitions_do_not_exist(tmp_path):
     )
 
 
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
 def test_a_failed_swap_inside_a_transition_still_falls_back(tmp_path):
     """The update callback runs inside the transition now, so its failure has
     to travel back out of the API to navigate()'s catch. If it did not, an

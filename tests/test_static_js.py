@@ -48,6 +48,31 @@ def _node() -> str | None:
 # well under a second; the cap only ever fires on a genuinely wedged process.
 NODE_TIMEOUT_S = 60
 
+
+def test_node_is_present_for_the_js_lane():
+    """195 collected tests (192 gated defs) shell out to node and skip silently
+    without it; the only thing that ever turned that red was three ungated
+    tests in test_view_transitions.py dying on an opaque TypeError from
+    `subprocess.run([None, ...])`. This always-run test names the lane, so a
+    no-node `make check` fails by saying so instead of passing silently or
+    crashing opaquely. BRIDGE_TEST_NO_NODE=1 forces the missing-node branch
+    for verifying this gate itself (see the module docstring there)."""
+    import os as _os
+
+    if _os.environ.get("BRIDGE_TEST_NO_NODE"):
+        resolved = None
+    else:
+        resolved = _node()
+    assert resolved is not None, (
+        "node was not found (PATH or any of "
+        + ", ".join(NODE_CANDIDATES)
+        + ") — the ~195-test JS lane (test_static_js, test_swap_lifecycle, "
+        "test_morph, test_liverefresh, test_live_fanout, test_minidom_ops, "
+        "test_view_transitions) would silently skip and `make check` would "
+        "report a green gate that never ran those tests. Install node "
+        "(CI pins Node 20)."
+    )
+
 # `copy.js` registers a delegated listener and assigns onto `window` at load, so
 # both have to exist before it is evaluated. Nothing here simulates a real DOM:
 # the assertion is only about which property `bridgeText` prefers.

@@ -20,9 +20,12 @@ uv run bridge index                         # reindex; defers to a running panel
 
 - `make check` defines green, not a subset. Read its real exit code — never
   pipe it through `tail`/`head` (the shell is zsh, so no `PIPESTATUS` either).
-- ~350 tests shell out to `node` and **skip silently** without it. A run
-  without node on PATH is not a green gate. CI pins Node 20 and runs the suite
-  under a throwaway `$HOME` to prove hermeticity.
+- 195 tests are collected in the JS lane (192 gated defs shell out to `node`
+  and **skip silently** without it; the 3 view-transition swaps are gated the
+  same way now). `test_static_js.py::test_node_is_present_for_the_js_lane`
+  always runs, so a no-node `make check` fails naming the lane instead of
+  going green on skips. CI pins Node 20 and runs the suite under a throwaway
+  `$HOME` to prove hermeticity.
 - `falsify.py` restores targets with `git checkout`, so it only runs against
   **committed** files — commit before mutating, or it deletes your change.
 - No linter or type checker is configured. Keep imports and locals clean by
