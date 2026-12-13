@@ -6,8 +6,10 @@ the CLI imports it lazily so its own handoff path stays database-free.
 """
 
 import argparse
+import fcntl
 import json
 import logging
+import os
 import sys
 import threading
 import urllib.error
@@ -77,6 +79,39 @@ def _defer_index_to_server(cfg) -> dict | None:
     return (body.get("refresh") or {}).get("stats") or {}
 
 
+def _serve_lock_path(cfg) -> Path:
+    # Beside the database, not beside the config file: the lock guards the
+    # database, so every serve pointed at the same DB serialises on the same
+    # file whatever port or config file it was launched with.
+    return cfg.db_path.parent / "serve.lock"
+
+
+def _acquire_serve_lock(cfg) -> int | None:
+    """A non-blocking exclusive flock on the serve lockfile, or None if held.
+
+    Mirrors `update._acquire_lock`. The flock is the lock, not the file's
+    existence: the kernel releases it when the holder's fd closes or the
+    process dies, so there is no stale pidfile to misread and no unlink
+    race to reason about. The file is therefore left in place on exit.
+    """
+    path = _serve_lock_path(cfg)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def _release_serve_lock(fd: int) -> None:
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
 def run_db_command(argv: list[str] | None = None) -> int:
     configure_logging()
     parser = argparse.ArgumentParser(prog="bridge")
@@ -117,6 +152,36 @@ def run_db_command(argv: list[str] | None = None) -> int:
             print(json.dumps(served, indent=2))
             return 0
 
+    # Held for the whole serve, and taken BEFORE the Store is constructed:
+    # Store() itself executes SCHEMA and the additive COLUMN_MIGRATIONS
+    # ALTERs, so it is already a write, and the boot sequence after it --
+    # journal replay into an empty table, reconcile/prune of stray
+    # launching rows, the scheduler/refresh threads -- all mutate state a
+    # live panel may have in flight. A second `serve` that reached
+    # uvicorn's bind would fail only there, after journaling an
+    # `indeterminate` flip of the first panel's rows; the lock refuses it
+    # here, before any of that. Scoped to the database's directory, so a
+    # second panel on a different port sharing this DB is refused too --
+    # the corruption is in the DB, not the port. The fd is released on
+    # every exit path below; a hard kill needs no cleanup because the
+    # kernel drops the flock with the process.
+    serve_lock_fd: int | None = None
+    if args.cmd == "serve":
+        serve_lock_fd = _acquire_serve_lock(cfg)
+        if serve_lock_fd is None:
+            print(f"bridge serve: a panel is already running for database "
+                  f"{cfg.db_path} (lock {_serve_lock_path(cfg)}); refusing "
+                  "to start a second writer", file=sys.stderr)
+            return 2
+
+    try:
+        return _run_db_command_with_store(args, cfg)
+    finally:
+        if serve_lock_fd is not None:
+            _release_serve_lock(serve_lock_fd)
+
+
+def _run_db_command_with_store(args, cfg) -> int:
     store = Store(cfg.db_path)
 
     if args.cmd == "index":
