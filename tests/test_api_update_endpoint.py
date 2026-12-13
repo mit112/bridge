@@ -67,6 +67,21 @@ def test_rejects_wrong_token(tmp_path, monkeypatch):
     store.close()
 
 
+def test_token_check_uses_compare_digest(tmp_path, monkeypatch):
+    """The bearer check must be constant-time: an early-exit `==` leaks the
+    matching prefix length, so a wrong token that shares the real prefix with
+    the expected value must still be rejected. (Timing itself is not assertable
+    in a unit test; what is assertable is that near-miss tokens are refused.)
+    """
+    c, store, tok = _client(tmp_path, monkeypatch)
+    near = tok[:-1] + ("A" if tok[-1] != "A" else "B")
+    r = c.post("/api/update", json={"target_sha": "b" * 40},
+               headers={"Authorization": f"Bearer {near}",
+                        "Sec-Fetch-Site": "same-origin"})
+    assert r.status_code == 403
+    store.close()
+
+
 def test_rejects_cross_site(tmp_path, monkeypatch):
     c, store, tok = _client(tmp_path, monkeypatch)
     r = c.post("/api/update", json={"target_sha": "b" * 40},
