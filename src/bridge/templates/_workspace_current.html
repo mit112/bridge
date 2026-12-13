@@ -5,15 +5,22 @@
    a cache miss is None), while `card.git` carries the settled probe the card
    build already resolved -- including `not_a_repo`, which the cache never
    stores, so a cache miss cannot distinguish "not a repo" from "never
-   probed". The Working tree/Remote facts key off whichever carries a status:
-   the cached row when there is one (a fossil still reads as its
-   last-known-good values), else the card's probe (`not_a_repo` arrives there;
-   an `ok` card probe whose cache row has not landed yet -- first look --
-   still counts, since it was genuinely observed). The Branch fact stays on
-   `git` alone, so an uncached project reads "Unavailable" there rather than
-   a branch name the cache never recorded. Both guards below refuse to read a
-   failed/absent probe's 0/None defaults as "Clean"/"Synced". #}
-{% set git_probe = git if git and git.status == "ok" else (card.git if card.git and card.git.status in ("ok", "not_a_repo") else git) %}
+   probed". The Working tree/Remote facts key off whichever carries a status,
+   with one exception that outranks the cache: a `not_a_repo` on the card
+   WINS over a cached ok row. `not_a_repo` is a definitive answer (git says
+   the directory is no longer a repo), so a fossil beside it is stale cache,
+   not a fallback -- `cards._settle_cache` evicts the row when it settles
+   such a probe, and this preference is the defence in depth for a row that
+   somehow remains (written before the eviction existed, or by the background
+   refresh path). `unavailable`/`None` on the card is NOT an exception: that
+   is the transient case the fossil exists for, so the cached ok row still
+   supplies the last-known-good values there. An `ok` card probe whose cache
+   row has not landed yet (first look) still counts, since it was genuinely
+   observed. The Branch fact stays on `git` alone, so an uncached -- or
+   evicted -- project reads "Unavailable" there rather than a branch name the
+   cache never recorded. Both guards below refuse to read a failed/absent
+   probe's 0/None defaults as "Clean"/"Synced". #}
+{% set git_probe = card.git if card.git and card.git.status == "not_a_repo" else (git if git and git.status == "ok" else (card.git if card.git and card.git.status in ("ok", "not_a_repo") else git)) %}
 {% set git_facts = git_probe if git_probe and git_probe.status == "ok" else none %}
 {% set live_state = card.live.status if card.live else ("unknown" if card.live_unavailable else "ended") %}
 

@@ -1376,6 +1376,27 @@ def test_project_state_cached_fossil_keeps_last_known_good_values():
     assert _fact(html, "Remote") == "3 behind"
 
 
+def test_project_state_not_a_repo_outranks_a_cached_ok_fossil():
+    """The missing combo: a cached ok fossil BESIDE a `not_a_repo` card.
+    `not_a_repo` is a definitive answer (git says the repo is gone), so it
+    must outrank the fossil -- the page may not read Clean/Synced for a
+    directory that is not a repo. Production evicts the row
+    (`cards._settle_cache`); this preference is the defence in depth for a
+    row that somehow remains, and the two must agree."""
+    from bridge.models import GitState
+
+    html = _render_current(
+        "busy",
+        git_state=GitState(status="ok", branch="main", dirty_count=0,
+                           ahead=0, behind=0, cached_at=1_780_000_000),
+        card_git=GitState(status="not_a_repo"),
+    )
+    assert _fact(html, "Working tree") == "Not a repo"
+    assert _fact(html, "Remote") == "—"
+    assert "Clean" not in html
+    assert "Synced" not in html
+
+
 # --- Lane D: the stacked-handoff surface on the Current tab ------------------
 
 

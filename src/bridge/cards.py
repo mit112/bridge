@@ -63,11 +63,18 @@ def _settle_cache(store: Store, project_id: int, git: GitState, now: int) -> Git
     Only `unavailable` is transient, and it deliberately does not write:
     caching it would overwrite the good state this fallback exists to return,
     so the first timeout would break the feature permanently. `not_a_repo`
-    neither reads nor writes and falls through untouched, so a deleted repo
-    reports honestly.
+    is the opposite kind of answer -- a DEFINITIVE one, git itself saying the
+    directory is no longer a repo -- and it is neither cached nor fossil-
+    substituted: the project's cache row is EVICTED, so a deleted repo cannot
+    keep serving its last-known-good facts through a cache-only route (the
+    workspace page, whose stand-in probe only ever returns `unavailable` and
+    would otherwise fossil-substitute forever). Eviction is what makes the
+    fossil a fallback for transient failures only.
     """
     if git.status == "ok":
         store.put_git_cache(project_id, git, now)
+    elif git.status == "not_a_repo":
+        store.delete_git_cache(project_id)
     elif git.status == "unavailable":
         cached = store.get_git_cache(project_id)
         if cached is not None:
@@ -271,13 +278,18 @@ class GitProbeCache:
             # "ok" is ever written, so a refresh that fails leaves the good
             # state it was trying to replace exactly where it was. Nothing
             # reports the failure: the only consequence is that the next look
-            # is stale too, and it will schedule another one.
+            # is stale too, and it will schedule another one. `not_a_repo` is
+            # the one other answer that touches the row: it is definitive (the
+            # repo is gone), so the row is evicted rather than refreshed --
+            # the same settlement `_settle_cache` applies to a blocking probe.
             if git.status == "ok":
                 # `now_epoch()` and not the request's `now`: by the time a
                 # refresh lands, the request that scheduled it may be seconds
                 # gone, and dating the row from then would shorten its own
                 # freshness window.
                 self._store.put_git_cache(project_id, git, now_epoch())
+            elif git.status == "not_a_repo":
+                self._store.delete_git_cache(project_id)
         finally:
             # Released even if the write itself raised, or one bad call would
             # wedge this project's refreshes for the life of the process.

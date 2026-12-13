@@ -208,11 +208,11 @@ def test_a_refresh_whose_probe_raises_leaves_the_good_state_intact(store):
     assert store.get_git_cache(pid) == (GitState(status="ok", branch="good"), 900)
 
 
-@pytest.mark.parametrize("status", ["unavailable", "not_a_repo"])
-def test_a_refresh_never_writes_a_non_ok_state_over_a_good_one(store, status):
+def test_a_refresh_never_writes_a_non_ok_state_over_a_good_one(store):
     """The cache keeps `build_cards`' failure semantics: only "ok" is written.
     A background refresh that wrote `unavailable` would destroy the very state
     the fallback exists to return, and permanently."""
+    status = "unavailable"
     pid = project(store)
     store.put_git_cache(pid, GitState(status="ok", branch="good"), 900)
     cache = GitProbeCache(store, fresh_s=10, executor=InlineExecutor())
@@ -220,6 +220,20 @@ def test_a_refresh_never_writes_a_non_ok_state_over_a_good_one(store, status):
     cache.states(lambda p: GitState(status=status), [(pid, "/p/one")], 1000)
 
     assert store.get_git_cache(pid) == (GitState(status="ok", branch="good"), 900)
+
+
+def test_a_refresh_finding_not_a_repo_evicts_the_good_state(store):
+    """The blocking-probe settlement (`cards._settle_cache`) in the background
+    twin: a refresh probe that finds the repo gone must evict the row, not
+    leave it for the next cache-only look to fossil-serve. `unavailable`
+    (above) is the one that leaves the row standing."""
+    pid = project(store)
+    store.put_git_cache(pid, GitState(status="ok", branch="good"), 900)
+    cache = GitProbeCache(store, fresh_s=10, executor=InlineExecutor())
+
+    cache.states(lambda p: GitState(status="not_a_repo"), [(pid, "/p/one")], 1000)
+
+    assert store.get_git_cache(pid) is None
 
 
 def test_a_blocking_probe_that_fails_falls_back_to_the_fossil_with_its_age(store):
