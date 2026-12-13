@@ -31,9 +31,18 @@ def _git(path: Path, *args: str, timeout: float) -> tuple[int, str]:
     otherwise raise `UnicodeDecodeError` here and cost the whole probe. The
     surrogates round-trip back through `stat()` unchanged.
     """
+    # `-c core.fsmonitor=false` is load-bearing, not decoration: repo-local
+    # config is attacker-controlled the moment Bridge probes a crafted
+    # clone, and `git status` EXECUTES `core.fsmonitor` as a program (twice
+    # per run, clean trees included). `-c` outranks every other config
+    # scope -- repo and any `include.path` it pulls in alike -- so no
+    # repo-supplied config can reach an exec through this probe. fsmonitor
+    # is an index-acceleration optimization only; disabling it changes no
+    # answer the probe returns.
     proc = subprocess.run(
-        [GIT, *args], cwd=path, capture_output=True, text=True,
-        errors="surrogateescape", timeout=timeout,
+        [GIT, "-c", "core.fsmonitor=false", *args], cwd=path,
+        capture_output=True, text=True, errors="surrogateescape",
+        timeout=timeout,
     )
     return proc.returncode, proc.stdout
 
