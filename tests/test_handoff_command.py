@@ -20,6 +20,7 @@ import pytest
 from bridge.api import create_app
 from bridge.config import load
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 REPO = Path(__file__).resolve().parent.parent
 SESSION_ID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
@@ -88,7 +89,7 @@ def live_server(tmp_path):
     })
     store = Store(cfg.db_path)
     server = uvicorn.Server(
-        uvicorn.Config(create_app(store, cfg), host="127.0.0.1",
+        uvicorn.Config(create_app(store, cfg, launch_fn=fake_launch_fn), host="127.0.0.1",
                        port=cfg.port, log_level="error")
     )
     thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]},

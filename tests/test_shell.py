@@ -19,11 +19,12 @@ from bridge.api import create_app
 from bridge.config import load
 from bridge.refresh import RefreshCoordinator, RefreshStatus
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 
 def _client(tmp_path):
     cfg = load({"db_path": tmp_path / "a.db", "spool_dir": tmp_path / "spool"})
-    return TestClient(create_app(Store(cfg.db_path), cfg))
+    return TestClient(create_app(Store(cfg.db_path), cfg, launch_fn=fake_launch_fn))
 
 
 def test_skip_link_is_first_focusable(tmp_path):
@@ -60,7 +61,7 @@ def test_overview_shell_footer_uses_real_connection_and_index_freshness(tmp_path
         ran_at=1,
         duration_ms=1,
     )
-    html = TestClient(create_app(store, cfg)).get("/").text
+    html = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get("/").text
     footer = html[html.index('class="shell-status"'):]
     footer = footer[:footer.index("</div>")]
     assert "Connected" in footer
@@ -84,7 +85,7 @@ def test_connection_freshness_status_is_global_across_every_shell_page(tmp_path)
         ran_at=1,
         duration_ms=1,
     )
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     for path in ("/projects", "/schedule", "/settings", "/diagnostics"):
         html = client.get(path).text
         footer = html[html.index('class="shell-status"'):]
@@ -133,7 +134,7 @@ def test_every_shell_page_has_exactly_one_h1_and_the_shared_landmarks(tmp_path):
     store = Store(cfg.db_path)
     pid = store.upsert_project("/Users/you/dev/demo", "demo")
     store.close()
-    client = TestClient(create_app(Store(cfg.db_path), cfg))
+    client = TestClient(create_app(Store(cfg.db_path), cfg, launch_fn=fake_launch_fn))
     for path in (
         "/", "/diagnostics", "/projects", f"/project/{pid}", "/schedule", "/settings",
     ):
@@ -232,7 +233,7 @@ def test_sidebar_toggle_renders_on_every_shell_page_with_a_name_and_a_target(tmp
     store = Store(cfg.db_path)
     pid = store.upsert_project("/Users/you/dev/demo", "demo")
     store.close()
-    client = TestClient(create_app(Store(cfg.db_path), cfg))
+    client = TestClient(create_app(Store(cfg.db_path), cfg, launch_fn=fake_launch_fn))
     for path in (
         "/", "/diagnostics", "/projects", f"/project/{pid}", "/schedule", "/settings",
     ):
@@ -340,7 +341,7 @@ def test_every_page_has_its_own_document_title(tmp_path):
     cfg = load({"db_path": tmp_path / "titles.db", "spool_dir": tmp_path / "spool-titles"})
     store = Store(cfg.db_path)
     pid = store.upsert_project("/p/titled", "titled-project")
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     expected = {
         "/": "Overview — Bridge",
@@ -370,7 +371,7 @@ def _unavailable_app(tmp_path):
     store = Store(cfg.db_path)
     coordinator = RefreshCoordinator(store, cfg)
     coordinator._status = RefreshStatus(generation=1, index_at=1, server="unavailable")
-    return store, TestClient(create_app(store, cfg, refresh_coordinator=coordinator))
+    return store, TestClient(create_app(store, cfg, launch_fn=fake_launch_fn, refresh_coordinator=coordinator))
 
 
 def test_the_project_page_reports_an_unavailable_server_like_every_other_page(tmp_path):

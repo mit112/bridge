@@ -9,6 +9,7 @@ from bridge.api import create_app
 from bridge.config import load
 from bridge.store import Store
 from bridge.update import UpdateChecker, UpdateState
+from tests.conftest import fake_launch_fn
 
 
 def _client(tmp_path, checker):
@@ -17,7 +18,7 @@ def _client(tmp_path, checker):
     cfg = load({"db_path": tmp_path / "a.db", "spool_dir": tmp_path / "s",
                 "claude_projects_dir": projects})
     store = Store(cfg.db_path)
-    return TestClient(create_app(store, cfg, update_checker=checker)), store
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn, update_checker=checker)), store
 
 
 def test_diagnostics_carries_update_object(tmp_path, monkeypatch):

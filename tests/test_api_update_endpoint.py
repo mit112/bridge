@@ -13,6 +13,7 @@ import bridge.update as U
 from bridge.api import create_app
 from bridge.config import load
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 
 def _client(tmp_path, monkeypatch):
@@ -33,7 +34,7 @@ def _client(tmp_path, monkeypatch):
     # install method and real ~/Library/LaunchAgents panel plist. The managed
     # tests flip this seam back to True explicitly.
     monkeypatch.setattr(U, "is_managed_launchagent", lambda: False)
-    app = create_app(store, cfg, update_checker=ck)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn, update_checker=ck)
     return TestClient(app), store, U.read_or_create_token()
 
 

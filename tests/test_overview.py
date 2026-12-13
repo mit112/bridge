@@ -20,6 +20,7 @@ from bridge.overview import (
     build_overview,
 )
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 
 def _cfg(tmp_path):
@@ -498,7 +499,7 @@ def test_up_next_names_a_scheduled_run_whose_project_is_gone(tmp_path):
 def _route_client(tmp_path, name="route"):
     cfg = load({"db_path": tmp_path / f"{name}.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    return TestClient(create_app(store, cfg)), store, cfg
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store, cfg
 
 
 def test_overview_route_has_no_textarea_or_launch_selectors(tmp_path):
@@ -990,7 +991,7 @@ def test_the_dashboard_route_hands_the_overview_its_own_coordinator(tmp_path):
                            duration_ms=1)
     coordinator = _failing_coordinator(store, cfg)
 
-    app = create_app(store, cfg, refresh_coordinator=coordinator)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn, refresh_coordinator=coordinator)
     with TestClient(app) as client:
         body = client.get("/").text
 

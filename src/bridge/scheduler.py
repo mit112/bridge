@@ -7,7 +7,7 @@ no test spawns it or fires a real session). `tick` is the unit under test;
 
 import logging
 
-from bridge import launcher, schedspool
+from bridge import schedspool
 from bridge.firing import _fire_claimed_job
 from bridge.store import now_epoch
 
@@ -45,7 +45,7 @@ def _retire_stale(store, cfg, when: int) -> None:
             )
 
 
-def tick(store, cfg, launch_fn=launcher.launch, now=None) -> int:
+def tick(store, cfg, launch_fn, now=None) -> int:
     """Claim and fire every due job, one at a time, until none are left.
 
     A job more than `CATCH_UP_SECONDS` late is retired as `missed` first, and
@@ -82,7 +82,7 @@ def tick(store, cfg, launch_fn=launcher.launch, now=None) -> int:
     return fired
 
 
-def run_scheduler(store, cfg, stop_event, launch_fn=launcher.launch, interval=30):
+def run_scheduler(store, cfg, stop_event, launch_fn, interval=30):
     """Tick every `interval` seconds until `stop_event` is set.
 
     A bad tick must never kill the daemon -- there is no supervisor to

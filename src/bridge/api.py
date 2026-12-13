@@ -26,7 +26,7 @@ from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from bridge import agents, hooks, launcher, setup, spool, update
+from bridge import agents, hooks, setup, spool, update
 from bridge.cards import (
     FIVE_HOURS,
     GitProbeCache,
@@ -71,7 +71,7 @@ log = logging.getLogger(__name__)
 MAX_SSE_CONNECTIONS = 64
 
 def create_app(
-    store: Store, cfg: Config, launch_fn: LaunchFn = launcher.launch,
+    store: Store, cfg: Config, *, launch_fn: LaunchFn,
     refresh_coordinator: RefreshCoordinator | None = None,
     notifier: ChangeNotifier | None = None,
     update_checker: update.UpdateChecker | None = None,
