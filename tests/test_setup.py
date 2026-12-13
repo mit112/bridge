@@ -274,6 +274,17 @@ def test_generated_config_round_trips_through_config_load(tmp_path, monkeypatch)
     assert cfg.discovery_paths == (tmp_path / "dev",)
 
 
+def test_step_config_leaves_existing_config_when_declined(home, monkeypatch):
+    """Declining the overwrite prompt must leave the existing config byte-for-byte
+    alone: silently clobbering it would destroy the user's hand edits (aliases,
+    archived paths) on a re-run that was supposed to be additive."""
+    setup.CONFIG_PATH.write_text("port = 9999\n")
+    _answers(monkeypatch, False)
+
+    assert setup._step_config([], 8787) is True
+    assert setup.CONFIG_PATH.read_text() == "port = 9999\n"
+
+
 # ── --launchd-only ───────────────────────────────────────────────────────────
 
 
@@ -485,6 +496,28 @@ def test_bootstrap_updater_writes_a_one_shot_plist_and_bootstraps_it(
     # Every launchctl call targets the updater label, never the panel label.
     for c in launchctl.calls:
         assert setup.LAUNCHD_LABEL not in " ".join(c)
+
+
+def test_install_launchd_reports_bootstrap_failure(home, launchctl):
+    """`launchctl bootstrap` failing (check=True raises) must surface as False:
+    reporting success would tell the user the agent is running when nothing was
+    loaded, and the setup summary would claim an agent that never started. The
+    plist is still copied, so the manual-start hint in the warning is honest."""
+    launchctl.returncode = 1
+    setup.LAUNCHD_PLIST_PATH.write_text("<plist/>")
+
+    assert setup._install_launchd(str(setup.LAUNCHD_PLIST_PATH)) is False
+    assert (setup.LAUNCHD_AGENTS_DIR / setup.LAUNCHD_PLIST_NAME).exists()
+
+
+def test_bootstrap_updater_reports_a_failed_bootstrap(home, launchctl):
+    """The panel endpoint answers 202 only when `bootstrap_updater` returns
+    True; a failed bootstrap reported as success would leave the user staring
+    at an "Updating…" banner for an updater that never ran."""
+    launchctl.returncode = 1
+
+    assert setup.bootstrap_updater("d" * 40) is False
+    assert (setup.LAUNCHD_AGENTS_DIR / setup.UPDATER_PLIST_NAME).exists()
 
 
 # ── update-check privacy note ────────────────────────────────────────────────

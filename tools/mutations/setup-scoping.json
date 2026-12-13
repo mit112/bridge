@@ -1,0 +1,87 @@
+[
+  {
+    "name": "skip the legacy-label sweep, so an agent left under the old label keeps restarting and holds the port while uninstall reports nothing to remove",
+    "file": "src/bridge/setup.py",
+    "old": "    for label in LEGACY_LAUNCHD_LABELS:",
+    "new": "    for label in ():",
+    "tests": [
+      "tests/test_setup.py::test_uninstall_also_clears_an_agent_from_the_previous_label",
+      "tests/test_setup.py::test_installing_boots_out_the_previous_label_first"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "boot the legacy agent out but never delete its plist, so the next bootstrap resurrects the superseded job",
+    "file": "src/bridge/setup.py",
+    "old": "        try:\n            stale.unlink()\n            _ok(f\"Removed the previous LaunchAgent at {stale}\")\n            removed = True\n        except OSError as exc:\n            _warn(f\"Could not remove {stale}: {exc}\")",
+    "new": "        try:\n            removed = True\n        except OSError as exc:\n            _warn(f\"Could not remove {stale}: {exc}\")",
+    "tests": [
+      "tests/test_setup.py::test_uninstall_also_clears_an_agent_from_the_previous_label",
+      "tests/test_setup.py::test_installing_boots_out_the_previous_label_first"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "skip the one LaunchAgent unlink, so uninstall leaves the agent installed and restarting",
+    "file": "src/bridge/setup.py",
+    "old": "    try:\n        dest.unlink()\n        _ok(f\"Removed {dest}\")\n    except OSError as exc:\n        _warn(f\"Could not remove {dest}: {exc}\")\n        return False",
+    "new": "    return True",
+    "tests": [
+      "tests/test_setup.py::test_uninstall_declining_removal_preserves_the_bridge_dir",
+      "tests/test_setup.py::test_uninstall_removal_is_scoped_to_bridges_own_paths",
+      "tests/test_setup.py::test_uninstall_launchd_boots_out_the_bridge_label"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "report a failed one-shot bootstrap as success, so the panel answers 202 for an updater that never ran",
+    "file": "src/bridge/setup.py",
+    "old": "    return proc.returncode == 0",
+    "new": "    return True",
+    "tests": [
+      "tests/test_setup.py::test_bootstrap_updater_reports_a_failed_bootstrap"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "report a failed panel bootstrap as success, so setup claims an agent is running that launchd refused to load",
+    "file": "src/bridge/setup.py",
+    "old": "    except subprocess.CalledProcessError as exc:\n        _warn(f\"launchctl bootstrap failed: {exc.stderr.strip()}\")\n        _info(f\"The plist was copied to {dest}.\")\n        _info(f\"To start manually: launchctl bootstrap gui/$(id -u) {dest}\")\n        return False",
+    "new": "    except subprocess.CalledProcessError as exc:\n        _warn(f\"launchctl bootstrap failed: {exc.stderr.strip()}\")\n        return True",
+    "tests": [
+      "tests/test_setup.py::test_install_launchd_reports_bootstrap_failure"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "treat a sibling LaunchAgents plist as one of ours when the expected file is absent, so uninstall removes another app's agent",
+    "file": "src/bridge/setup.py",
+    "old": "    dest = LAUNCHD_AGENTS_DIR / LAUNCHD_PLIST_NAME\n    if not dest.exists():\n        if not legacy_removed:",
+    "new": "    dest = next(iter(sorted(LAUNCHD_AGENTS_DIR.glob('*.plist'))), LAUNCHD_AGENTS_DIR / LAUNCHD_PLIST_NAME)\n    if not dest.exists():\n        if not legacy_removed:",
+    "tests": [
+      "tests/test_setup.py::test_uninstall_launchd_is_a_noop_when_nothing_is_installed",
+      "tests/test_setup.py::test_uninstall_removal_is_scoped_to_bridges_own_paths"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "drop the overwrite prompt, so a re-run clobbers the user's existing config.toml without asking",
+    "file": "src/bridge/setup.py",
+    "old": "    if CONFIG_PATH.exists():\n        if not _ask_yn(f\"{CONFIG_PATH} already exists. Overwrite?\", default=False):",
+    "new": "    if False:\n        if not _ask_yn(f\"{CONFIG_PATH} already exists. Overwrite?\", default=False):",
+    "tests": [
+      "tests/test_setup.py::test_step_config_leaves_existing_config_when_declined"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "ignore our own running panel holding the port, so setup prompts to migrate off the port every hook and bookmark is pinned to",
+    "file": "src/bridge/setup.py",
+    "old": "    if _bridge_is_serving(preferred):",
+    "new": "    if False:",
+    "tests": [
+      "tests/test_setup.py::test_step_port_keeps_the_port_when_our_own_panel_holds_it"
+    ],
+    "expect_count": 1
+  }
+]

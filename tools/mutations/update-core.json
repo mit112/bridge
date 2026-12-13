@@ -1,0 +1,125 @@
+[
+  {
+    "name": "never tighten the new token file to 0600, so a first-created token is world-readable and any local user can forge the update bearer",
+    "file": "src/bridge/update.py",
+    "old": "    os.chmod(path, 0o600)\n    return token",
+    "new": "    return token",
+    "tests": [
+      "tests/test_update_token.py::test_token_created_0600_and_stable"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "skip the reuse check, so the token changes on every read and the panel's own page can never present a matching bearer",
+    "file": "src/bridge/update.py",
+    "old": "            if existing:\n                return existing",
+    "new": "            if False:\n                return existing",
+    "tests": [
+      "tests/test_update_token.py::test_token_created_0600_and_stable"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "acquire the update lock shared instead of exclusive, so a second acquire succeeds and two installers race the same executable",
+    "file": "src/bridge/update.py",
+    "old": "fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)",
+    "new": "fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)",
+    "tests": [
+      "tests/test_update_transaction.py::test_lock_rejects_concurrent"
+    ],
+    "repeat": 2,
+    "expect_count": 1
+  },
+  {
+    "name": "ignore a held lock and run the installer anyway, so a refused concurrent update installs regardless",
+    "file": "src/bridge/update.py",
+    "old": "    fd = _acquire_lock()\n    if fd is None:\n        return result(False, None, \"an update is already in progress\")",
+    "new": "    fd = _acquire_lock()\n    if fd is None:\n        fd = os.open(str(_lock_path()), os.O_CREAT | os.O_RDWR, 0o600)",
+    "tests": [
+      "tests/test_run_update.py::test_run_update_rejects_concurrent"
+    ],
+    "repeat": 2,
+    "expect_count": 1
+  },
+  {
+    "name": "call a missing installed SHA behind instead of unknown, so a dev/unknown install gets nudged to update",
+    "file": "src/bridge/update.py",
+    "old": "    if installed is None or remote is None:\n        return \"unknown\"",
+    "new": "    if installed is None or remote is None:\n        return \"behind\"",
+    "tests": [
+      "tests/test_update_classify.py::test_classify_unknown_when_missing"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "call an indeterminate ancestry behind instead of unknown, so an unknowable relationship infers an available update",
+    "file": "src/bridge/update.py",
+    "old": "    if verdict is False:\n        return \"diverged\"\n    return \"unknown\"",
+    "new": "    if verdict is False:\n        return \"diverged\"\n    return \"behind\"",
+    "tests": [
+      "tests/test_update_classify.py::test_classify_unknown_when_ancestry_indeterminate"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "drop the pinned SHA from the uv installer argv, so the install floats to whatever HEAD is at install time instead of the offered commit",
+    "file": "src/bridge/update.py",
+    "old": "                f\"git+{base}@{sha}\"]",
+    "new": "                f\"git+{base}\"]",
+    "tests": [
+      "tests/test_run_update.py::test_run_update_uv_success"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "report a failed installer exit as success, so the reconnect state says current for a package that never installed",
+    "file": "src/bridge/update.py",
+    "old": "        if code != 0:\n            return result(False, code, f\"installer exited {code}\",\n                          previous=previous)",
+    "new": "        if False:\n            return result(False, code, f\"installer exited {code}\",\n                          previous=previous)",
+    "tests": [
+      "tests/test_run_update.py::test_run_update_reports_installer_failure"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "allow a dev/unknown install through, so an install the transaction cannot identify (and cannot roll back) gets updated anyway",
+    "file": "src/bridge/update.py",
+    "old": "    if method in (\"dev\", \"unknown\"):\n        return result(False, None,\n                      f\"cannot update a {method} install; use git/pip directly\")",
+    "new": "    if False:\n        return result(False, None,\n                      f\"cannot update a {method} install; use git/pip directly\")",
+    "tests": [
+      "tests/test_run_update.py::test_run_update_refuses_dev"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "replace the constant-time token comparison with a plain equality that accepts any non-empty bearer",
+    "file": "src/bridge/api.py",
+    "old": "        if not presented or not secrets.compare_digest(presented, expected):",
+    "new": "        if not presented or presented != expected:",
+    "tests": [
+      "tests/test_api_update_endpoint.py::test_rejects_wrong_token"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "drop the Sec-Fetch-Site leg, so a cross-site page that somehow learned the token can trigger the update",
+    "file": "src/bridge/api.py",
+    "old": "        if site is not None and site not in (\"same-origin\", \"none\"):",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_api_update_endpoint.py::test_rejects_cross_site",
+      "tests/test_api_update_endpoint.py::test_rejects_same_site"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "drop the offered-SHA equality, so any bearer holder can install any SHA instead of only the concrete commit the checker surfaced",
+    "file": "src/bridge/api.py",
+    "old": "        if snap.state != \"behind\" or payload.target_sha != snap.latest_sha:",
+    "new": "        if snap.state != \"behind\":",
+    "tests": [
+      "tests/test_api_update_endpoint.py::test_rejects_sha_not_surfaced"
+    ],
+    "expect_count": 1
+  }
+]
