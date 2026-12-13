@@ -50,8 +50,8 @@ NODE_TIMEOUT_S = 60
 
 
 def test_node_is_present_for_the_js_lane():
-    """220 tests collected across the 7 lane files, 205 of them gated on node
-    (202 gated defs: 139 here, 60 module-gated across the other five lane
+    """220 tests collected across the 7 lane files, 206 of them gated on node
+    (203 gated defs: 140 here, 60 module-gated across the other five lane
     files, 3 view-transition swaps), shell out to node and skip silently
     without it; the only thing that ever turned that red was three ungated
     tests in test_view_transitions.py dying on an opaque TypeError from
@@ -3384,6 +3384,7 @@ def test_a_fired_run_now_with_a_note_announces_the_warning(tmp_path):
     assert got["summaryFocused"] is True
 
 
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
 def test_a_fired_run_now_hands_focus_to_the_section_it_leaves_behind(tmp_path):
     """The clicked button was just removed. Nothing replaced it on a `fired`
     row, so focus has to land somewhere that outlives the row rather than

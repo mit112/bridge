@@ -20,8 +20,8 @@ uv run bridge index                         # reindex; defers to a running panel
 
 - `make check` defines green, not a subset. Read its real exit code — never
   pipe it through `tail`/`head` (the shell is zsh, so no `PIPESTATUS` either).
-- 220 tests are collected across the 7 JS-lane files (205 of them gated on
-  `node`: 202 gated defs — 139 in test_static_js, 60 module-gated across
+- 220 tests are collected across the 7 JS-lane files (206 of them gated on
+  `node`: 203 gated defs — 140 in test_static_js, 60 module-gated across
   swap_lifecycle/morph/liverefresh/live_fanout/minidom_ops, 3 view-transition
   swaps — shell out to `node` and **skip silently** without it).
   `test_static_js.py::test_node_is_present_for_the_js_lane`
