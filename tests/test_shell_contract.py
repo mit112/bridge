@@ -78,10 +78,9 @@ def test_no_domcontentloaded_outside_the_router(name):
     schedule.js bound its timezone painting to it, so every scheduled time would
     render in raw UTC on any page reached by a swap.
     """
-    if name in ("shell.js", "router.js"):
-        if not (STATIC / name).exists():
-            pytest.skip("router.js lands in task 9")
-        pytest.skip(f"{name} is the router/registry itself, not a page script")
+    # No shell.js/router.js branch: PAGE_SCRIPTS excludes them by
+    # construction (SHELL_EXCLUSIONS), so this parametrize can never hand
+    # one to this test — the branch that skipped them was dead.
     assert "DOMContentLoaded" not in source(name), (
         f"{name} binds DOMContentLoaded, which fires once per document -- it will "
         f"never fire again after the first swap. Register a bridgePage.onEnter hook."
