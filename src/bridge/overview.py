@@ -159,6 +159,22 @@ class ScheduleRow:
     error: str | None = None
     scheduled_for_utc: str = ""
     scheduled_for_iso: str | None = None
+    # The full prompt text, carried whole so the edit panel's textarea can be
+    # pre-filled with what will actually run. The preview above is the row's
+    # glanceable form; `prompt` is the editable one (the read model carries it
+    # so the template never has to truncate-and-guess the stored text).
+    prompt: str = ""
+    # What the run was authored as: the summary line and the launch knobs the
+    # store keeps on the same row. All defaulted -- a run authored without
+    # them renders none of them, and the macro guards each on truthiness.
+    # `permission_mode` is DISPLAY only: it states what a run already carries;
+    # the edit panel deliberately offers no control for it (see
+    # `_components.html`'s edit panel).
+    summary: str | None = None
+    model: str | None = None
+    effort: str | None = None
+    permission_mode: str | None = None
+    source_handoff_id: str | None = None
     # Added for the interactive Schedule page (bridge.schedule_view); the
     # Overview preview never needs either, so `build_overview`'s own
     # `_schedule_row` leaves both at their defaults.
@@ -623,9 +639,16 @@ def _schedule_row(row, by_path: dict[str, Card], store: Store) -> ScheduleRow:
         project_id=project_id,
         project_name=project_name,
         prompt_preview=(row["prompt"] or "")[:120],
+        prompt=row["prompt"],
+        summary=row["summary"],
+        model=row["model"],
+        effort=row["effort"],
+        permission_mode=row["permission_mode"],
+        source_handoff_id=row["source_handoff_id"],
         scheduled_for=row["scheduled_for"],
         status=row["status"],
         error=row["error"],
         scheduled_for_utc=utc,
         scheduled_for_iso=iso,
+        mode=row["mode"],
     )

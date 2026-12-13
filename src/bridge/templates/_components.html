@@ -168,6 +168,17 @@
     data-scheduled-retry-label="Retry {{ row.project_name }} run scheduled for {{ row.scheduled_for_utc }}"{% endif %}>
   <time{% if row.scheduled_for_iso %} datetime="{{ row.scheduled_for_iso }}"{% endif %} data-scheduled-for="{{ row.scheduled_for }}">{{ row.scheduled_for_utc }}</time>
   <span class="schedule-row__project">{{ row.project_name }}</span>
+  {# What will run, in words: the prompt preview (the row's own 120-char
+     bound, `title` carries the same text for the full read on hover), the
+     summary when one was authored, and the model/effort/permission the run
+     will fire with -- each only when set, so a run authored without them
+     renders no placeholder. Text, never colour: the words ARE the state.
+     The handoff link needs only the project id the row already carries. #}
+  <span class="schedule-row__prompt card__note" data-scheduled-prompt-preview title="{{ row.prompt_preview }}">{{ row.prompt_preview }}</span>
+  {% if row.summary %}<span class="schedule-row__summary card__note">{{ row.summary }}</span>{% endif %}
+  {% if row.model or row.effort %}<span class="schedule-row__options card__note"{% if interactive %} data-scheduled-options{% endif %}>{% if row.model %}{{ row.model }}{% endif %}{% if row.model and row.effort %} · {% endif %}{% if row.effort %}{{ row.effort }}{% endif %}</span>{% endif %}
+  {% if row.permission_mode %}<span class="schedule-row__permission card__note">{{ row.permission_mode }}</span>{% endif %}
+  {% if row.source_handoff_id and row.project_id %}<a class="schedule-row__source card__note" href="/project/{{ row.project_id }}?tab=handoffs">from handoff</a>{% endif %}
   {% if interactive %}
   {# The pill macro has no way to carry a data attribute, and `settleRow`
      needs a single element it can find by hook and overwrite in place --
@@ -203,9 +214,32 @@
               aria-label="Cancel — {{ row.project_name }} run scheduled for {{ row.scheduled_for_utc }}">Cancel</button>
       <span class="scheduled__edit" id="scheduled-edit-{{ row.id }}"
             data-scheduled-edit-panel="{{ row.id }}" hidden data-live-preserve>
+        {# Every field the pending run was authored with, not just its time:
+           SchedulePatch/store.edit_pending accept all of these, so an edit
+           that could only move the clock left the run's own contents
+           unfixable from the panel. Permission is deliberately ABSENT here --
+           arming a permission mode from a form is a separate, doctrine-
+           sensitive decision; the row displays one when a run carries it,
+           but no control can set or clear it. Inside the same
+           `data-live-preserve` panel as the time field, so an open editor
+           keeps its typed values across an SSE morph exactly as before. #}
         <label class="compose__label" for="scheduled-edit-{{ row.id }}-when">Run at</label>
         <input type="datetime-local" id="scheduled-edit-{{ row.id }}-when"
                data-scheduled-edit-when="{{ row.id }}" data-scheduled-epoch="{{ row.scheduled_for }}">
+        <label class="compose__label" for="scheduled-edit-{{ row.id }}-mode">Mode</label>
+        <select id="scheduled-edit-{{ row.id }}-mode" data-scheduled-edit-mode="{{ row.id }}">
+          <option value="terminal"{% if row.mode == "terminal" %} selected{% endif %}>terminal</option>
+          <option value="background"{% if row.mode == "background" %} selected{% endif %}>background</option>
+        </select>
+        <label class="compose__label" for="scheduled-edit-{{ row.id }}-prompt">Prompt</label>
+        <textarea id="scheduled-edit-{{ row.id }}-prompt" rows="3"
+                  data-scheduled-edit-prompt="{{ row.id }}">{{ row.prompt }}</textarea>
+        <label class="compose__label" for="scheduled-edit-{{ row.id }}-model">Model</label>
+        <input type="text" id="scheduled-edit-{{ row.id }}-model"
+               data-scheduled-edit-model="{{ row.id }}" value="{{ row.model or '' }}">
+        <label class="compose__label" for="scheduled-edit-{{ row.id }}-effort">Effort</label>
+        <input type="text" id="scheduled-edit-{{ row.id }}-effort"
+               data-scheduled-edit-effort="{{ row.id }}" value="{{ row.effort or '' }}">
         <button type="button" class="btn" data-scheduled-edit-save="{{ row.id }}">Save</button>
       </span>
     {% elif row.retryable %}

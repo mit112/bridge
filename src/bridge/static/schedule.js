@@ -365,10 +365,39 @@ document.addEventListener("click", async (event) => {
       announce(key, "⚠ Pick a date and time first");
       return;
     }
+    // Only what changed is sent: an unchanged field left out of the PATCH is
+    // a no-op server-side, and sending it would re-write (and journal) a
+    // value the user never touched. `defaultValue` is the server-rendered
+    // baseline each control carries -- the morph preserves user-typed values
+    // inside this panel, so it still names what the row was authored with.
+    // A field cleared to "" on model/effort is an explicit clear (SchedulePatch
+    // accepts a null there); prompt/mode/scheduled_for are NOT NULL and
+    // cannot be cleared, so an empty prompt is refused before the fetch and
+    // mode can only ever hold one of its two options.
+    const panel = document.querySelector(`[data-scheduled-edit-panel="${id}"]`);
+    const promptField = panel ? panel.querySelector("[data-scheduled-edit-prompt]") : null;
+    const patch = { scheduled_for: epoch };
+    if (promptField) {
+      if (!promptField.value.trim()) {
+        announce(key, "⚠ Prompt cannot be empty");
+        return;
+      }
+      if (promptField.value !== promptField.defaultValue) patch.prompt = promptField.value;
+    }
+    const modeField = panel ? panel.querySelector("[data-scheduled-edit-mode]") : null;
+    if (modeField && modeField.value !== modeField.defaultValue) patch.mode = modeField.value;
+    const modelField = panel ? panel.querySelector("[data-scheduled-edit-model]") : null;
+    if (modelField && modelField.value !== modelField.defaultValue) {
+      patch.model = modelField.value || null;
+    }
+    const effortField = panel ? panel.querySelector("[data-scheduled-edit-effort]") : null;
+    if (effortField && effortField.value !== effortField.defaultValue) {
+      patch.effort = effortField.value || null;
+    }
     editSave.disabled = true;
     try {
       const { ok, status, data } = await postJSON(
-        `/api/schedule/${encodeURIComponent(id)}`, "PATCH", { scheduled_for: epoch },
+        `/api/schedule/${encodeURIComponent(id)}`, "PATCH", patch,
       );
       if (!ok) {
         announce(key, `⚠ Not saved — ${data.detail || `HTTP ${status}`}`);
@@ -386,6 +415,31 @@ document.addEventListener("click", async (event) => {
         paintScheduledTimes(row);
       }
       when.setAttribute("data-scheduled-epoch", String(epoch));
+      // Repaint what-will-run from the PATCH response (the row the server now
+      // holds) rather than the typed values, so the row and the database
+      // agree even if the server normalized something. The response echoes
+      // the full stored prompt; the preview mirrors the server's own 120-char
+      // bound and the option chip rebuilds the "model · effort" text the
+      // macro renders -- including dropping the chip when both are cleared.
+      if (row) {
+        const preview = row.querySelector("[data-scheduled-prompt-preview]");
+        if (preview && typeof data.prompt === "string") {
+          const text = data.prompt.slice(0, 120);
+          preview.textContent = text;
+          preview.setAttribute("title", text);
+        }
+        const options = row.querySelector("[data-scheduled-options]");
+        if (options) {
+          const parts = [data.model, data.effort].filter(Boolean);
+          options.textContent = parts.join(" · ");
+          if (!parts.length) options.remove();
+        }
+      }
+      // The just-saved values become the new baselines, so a second Save of
+      // the same panel sends only what changed since this one.
+      [promptField, modeField, modelField, effortField].forEach((field) => {
+        if (field) field.defaultValue = field.value;
+      });
       announce(key, "✓ Saved");
     } catch (error) {
       console.error("bridge: schedule edit failed", error);

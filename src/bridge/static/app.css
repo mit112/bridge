@@ -1567,6 +1567,12 @@ main { width: min(100%, 74rem); margin-inline: auto; padding: 0 var(--space-6) v
    rule of its own here. Only the row's project label and the history pager
    are new. */
 .schedule-row__project { font-weight: 650; }
+/* What-will-run text in a schedule row: the prompt preview truncates with an
+   ellipsis rather than wrapping 120 chars into the row, and the authored
+   summary takes its own line -- the row is a flex line of fields, so a long
+   prompt would otherwise push the controls off. */
+.schedule-row__prompt { flex: 1 1 12rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.schedule-row__summary { flex-basis: 100%; }
 .schedule-pager {
   display: flex;
   align-items: center;
@@ -1774,6 +1780,28 @@ main { width: min(100%, 74rem); margin-inline: auto; padding: 0 var(--space-6) v
   align-items: center;
   gap: .5rem;
   flex-basis: 100%;
+  flex-wrap: wrap;
+}
+/* The prompt textarea spans its own line like the form fields beside it;
+   labels keep the row's label treatment. */
+.scheduled__edit textarea {
+  flex-basis: 100%;
+  font: inherit;
+  font-size: var(--text-sm);
+  padding: .25rem .4rem;
+  color: var(--fg);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-sm);
+}
+.scheduled__edit select {
+  font: inherit;
+  font-size: var(--text-sm);
+  min-height: var(--control-min);
+  color: var(--fg);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-sm);
 }
 .scheduled__edit input {
   font: inherit;
