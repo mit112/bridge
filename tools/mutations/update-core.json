@@ -5,7 +5,8 @@
     "old": "    os.chmod(path, 0o600)\n    return token",
     "new": "    return token",
     "tests": [
-      "tests/test_update_token.py::test_token_created_0600_and_stable"
+      "tests/test_update_token.py::test_token_created_0600_and_stable",
+      "tests/test_update_token.py::test_token_recreation_tightens_a_loose_file_to_0600"
     ],
     "expect_count": 1
   },
