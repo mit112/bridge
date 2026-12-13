@@ -135,17 +135,27 @@ def _pytest(tests: list[str]) -> subprocess.CompletedProcess:
     # config/registry paths regardless of what PATH contains.
     import os
 
+    # Carry TMPDIR when the caller has one set: tmp-sensitive test guards
+    # key on the tmp root the suite was launched under, and a scrubbed env
+    # silently re-roots pytest's tmp_path to /private/tmp (macOS default
+    # when TMPDIR is absent) — the control then fails on unmutated code
+    # and every mutation in the spec misreports as CONTROL-FAILED.
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": str(Path.home()),
+        "PYTHONDONTWRITEBYTECODE": "1",
+        "PYTHONPYCACHEPREFIX": "",
+    }
+    tmpdir = os.environ.get("TMPDIR")
+    if tmpdir:
+        env["TMPDIR"] = tmpdir
+
     return subprocess.run(
         [".venv/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests],
         cwd=REPO,
         capture_output=True,
         text=True,
-        env={
-            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
-            "HOME": str(Path.home()),
-            "PYTHONDONTWRITEBYTECODE": "1",
-            "PYTHONPYCACHEPREFIX": "",
-        },
+        env=env,
     )
 
 
