@@ -135,8 +135,16 @@ def _git_fingerprint(project: str) -> dict:
     """
     def out(*args: str) -> str | None:
         try:
-            proc = subprocess.run([GIT, *args], cwd=project, capture_output=True,
-                                  text=True, timeout=2.0)
+            # `-c core.fsmonitor=false`, as in `gitprobe._git` and for the
+            # same reason: this probe runs inside whatever repo the user
+            # names, and `git status` would otherwise EXECUTE a repo-local
+            # `core.fsmonitor` program on every `bridge handoff`. `-c`
+            # outranks repo and included config alike; fsmonitor only
+            # speeds the index up, so the fingerprint is identical with
+            # it off.
+            proc = subprocess.run(
+                [GIT, "-c", "core.fsmonitor=false", *args], cwd=project,
+                capture_output=True, text=True, timeout=2.0)
         except (OSError, subprocess.SubprocessError):
             return None
         return proc.stdout.strip() if proc.returncode == 0 else None
