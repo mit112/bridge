@@ -26,6 +26,7 @@ from bridge.models import AgentsState, GitState
 from bridge.overview import build_overview
 from bridge.store import Store, now_epoch
 from bridge.workspace import build_workspace
+from tests.conftest import fake_launch_fn
 
 # Injected wherever a builder would otherwise poll liveness for real. Nothing
 # here is about sessions; this keeps `agents.probe` out of the picture entirely.
@@ -400,7 +401,7 @@ def test_two_page_loads_inside_the_window_probe_git_once(tmp_path, monkeypatch):
     cfg = load({"db_path": tmp_path / "r.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
     store.upsert_project("/p/route", "route")
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     assert client.get("/").status_code == 200
     assert calls == ["/p/route"]                 # cold: one probe, then cached
@@ -425,7 +426,7 @@ def test_the_live_snapshot_does_not_re_probe_what_the_page_just_cached(
     cfg = load({"db_path": tmp_path / "e.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
     store.upsert_project("/p/stream", "stream")
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     assert client.get("/").status_code == 200
     assert calls == ["/p/stream"]

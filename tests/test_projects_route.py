@@ -23,6 +23,7 @@ from bridge.config import load
 from bridge.models import GitState, Handoff, SessionRecord
 from bridge.projects_view import build_projects
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 GIT = "/usr/bin/git"
 
@@ -212,7 +213,7 @@ def test_get_projects_returns_200_with_search_filters_and_rows(tmp_path):
     store.close()
 
     store2 = Store(cfg.db_path)
-    client = TestClient(create_app(store2, cfg))
+    client = TestClient(create_app(store2, cfg, launch_fn=fake_launch_fn))
     resp = client.get("/projects")
     assert resp.status_code == 200
     html = resp.text
@@ -270,7 +271,7 @@ def test_projects_index_offers_a_labelled_list_and_grid_toggle(tmp_path):
     the stored preference on load."""
     cfg = _cfg(tmp_path, "views")
     store = Store(cfg.db_path)
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = client.get("/projects").text
 
     for value, word in (("list", "List"), ("grid", "Grid")):
@@ -298,7 +299,7 @@ def test_projects_index_offers_a_labelled_list_and_grid_toggle(tmp_path):
 def test_projects_index_shows_an_empty_state_with_no_projects(tmp_path):
     cfg = _cfg(tmp_path, "empty")
     store = Store(cfg.db_path)
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = client.get("/projects").text
     assert 'class="empty"' in html
     assert html.count("Open project") == 0
@@ -312,7 +313,7 @@ def test_projects_index_rows_separate_identity_activity_and_action(tmp_path):
     store = Store(cfg.db_path)
     repo = _dirty_repo(tmp_path)
     pid = store.upsert_project(str(repo), "demo-project")
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     html = client.get("/projects").text
     identity = html.index('class="project-row__identity"')
@@ -334,7 +335,7 @@ def test_projects_index_action_disclosure_is_constant_width_but_still_named(tmp_
     store = Store(cfg.db_path)
     repo = _dirty_repo(tmp_path)
     store.upsert_project(str(repo), "demo-project")
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     html = client.get("/projects").text
     assert '<summary aria-label="Actions for demo-project">Actions</summary>' in html
@@ -358,7 +359,7 @@ def test_projects_index_column_header_band_is_presentational(tmp_path):
     in capitals."""
     cfg = _cfg(tmp_path, "header-band")
     store = Store(cfg.db_path)
-    html = TestClient(create_app(store, cfg)).get("/projects").text
+    html = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get("/projects").text
     assert '<div class="projects-index-head" aria-hidden="true">' in html
     assert ">Project<" in html and ">Status &amp; activity<" in html
     assert "STATUS &amp; ACTIVITY" not in html
@@ -382,7 +383,7 @@ def test_projects_index_rows_carry_the_state_hook_and_group_by_status(tmp_path):
     ), queued_id)
     store.upsert_project("/p/quiet", "quiet-project")
 
-    html = TestClient(create_app(store, cfg)).get("/projects").text
+    html = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get("/projects").text
 
     # The row hook still spells the raw status word (queued handoff -> queued;
     # a path with no repo and no session -> idle).
@@ -450,7 +451,7 @@ def test_overview_nav_now_links_to_projects(tmp_path):
     Overview/Diagnostics-only list."""
     cfg = _cfg(tmp_path, "nav")
     store = Store(cfg.db_path)
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = client.get("/").text
     assert 'href="/projects"' in html
     store.close()
@@ -472,7 +473,7 @@ def test_the_queued_chip_and_the_queued_group_report_the_same_number(tmp_path):
         ), pid)
     store.upsert_project("/p/quiet", "quiet-project")
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get("/projects").text
     store.close()
 
@@ -510,7 +511,7 @@ def test_a_pinned_queued_project_is_reconciled_in_the_queued_group_header(tmp_pa
             source_session_id=f"s{pid}", created_at=1,
         ), pid)
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get("/projects").text
     store.close()
 
@@ -580,7 +581,7 @@ def test_each_row_carries_the_predicate_the_attention_chip_counts_with(tmp_path)
     ), pid)
     store.upsert_project("/p/quiet", "quiet-project")
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get("/projects").text
     store.close()
 

@@ -15,6 +15,7 @@ from bridge.notify import ChangeNotifier
 from bridge.registry import resolve_project
 from bridge.refresh import RefreshCoordinator, RefreshStatus
 from bridge.store import Store, now_epoch
+from tests.conftest import fake_launch_fn
 
 # A REAL directory, not an illustrative absolute path. Reindex auto-archives any
 # project whose path has vanished, so a fictional `/Users/you/dev/demo` drops out
@@ -51,7 +52,7 @@ def client(tmp_path):
                       tokens_out=5),
         pid,
     )
-    app = create_app(store, cfg)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn)
     yield TestClient(app), store, pid
     store.close()
 
@@ -96,7 +97,7 @@ def test_overview_renders_stable_freshness_and_total_hooks(client):
 def test_dashboard_renders_with_zero_projects(tmp_path):
     cfg = load({"db_path": tmp_path / "empty.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     r = c.get("/")
     assert r.status_code == 200
     store.close()
@@ -317,7 +318,7 @@ def test_refresh_failure_returns_unavailable_snapshot_with_last_card_values(
         raise RuntimeError("scanner offline")
 
     coordinator = RefreshCoordinator(store, cfg, fail)
-    client = TestClient(create_app(store, cfg, refresh_coordinator=coordinator))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn, refresh_coordinator=coordinator))
     body = client.post("/api/refresh").json()
 
     assert body["refresh"]["completed"] is False
@@ -349,7 +350,7 @@ def test_stale_project_shows_warning_glyph_and_text(tmp_path):
         status="ok", branch="main", dirty_count=47, oldest_uncommitted_at=1
     )
     try:
-        c = TestClient(create_app(store, cfg))
+        c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
         text = c.get("/").text
         # `47 dirty` was `_card.html`'s wording; the Overview attention ladder
         # (`bridge.overview._attention_from_cards`) uses its own summary text
@@ -384,7 +385,7 @@ def test_not_a_repo_does_not_render_a_false_warning_on_overview(tmp_path):
     orig = cards_mod.gitprobe.probe
     cards_mod.gitprobe.probe = lambda p: GitState(status="not_a_repo")
     try:
-        text = TestClient(create_app(store, cfg)).get("/").text
+        text = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get("/").text
         assert "plain" in text
         assert "⚠" not in text
     finally:
@@ -418,7 +419,7 @@ def test_concurrent_requests_do_not_error(tmp_path):
                           tokens_in=5, tokens_out=5),
             pid,
         )
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     codes: list[int] = []
     errors: list[Exception] = []
     barrier = threading.Barrier(16)
@@ -467,7 +468,7 @@ def test_concurrent_mixed_routes_do_not_error(tmp_path):
                           tokens_in=5, tokens_out=5),
             pid,
         )
-    client = TestClient(create_app(store, cfg))
+    client = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     codes: list[int] = []
     errors: list[Exception] = []
     barrier = threading.Barrier(16)
@@ -529,7 +530,7 @@ HOSTILE_PROMPT = (
 def handoff_app(tmp_path):
     cfg = load({"db_path": tmp_path / "h.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    yield TestClient(create_app(store, cfg)), store, cfg
+    yield TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store, cfg
     store.close()
 
 
@@ -642,7 +643,7 @@ def test_boot_drain_ingests_a_spooled_handoff_before_serving(tmp_path):
     )
     store = Store(cfg.db_path)
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     pid = store.project_by_path(DEMO)["id"]
     assert c.get(f"/api/handoff/{pid}").json()["id"] == "spooled"
@@ -659,7 +660,7 @@ def test_an_unreadable_spool_does_not_stop_the_panel_from_starting(tmp_path, mon
         raise OSError("permission denied")
 
     monkeypatch.setattr(spool, "drain", unreadable)
-    app = create_app(store, cfg)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn)
 
     assert TestClient(app).get("/").status_code == 200
     assert "error" in app.state.boot_drain
@@ -777,7 +778,7 @@ def test_a_live_post_is_journaled_so_the_database_stays_disposable(tmp_path):
     """
     cfg = load({"db_path": tmp_path / "j.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     r = c.post("/api/handoff", json=body("live", prompt="captured while up"))
     assert r.json()["journaled"] is True
@@ -810,7 +811,7 @@ def test_the_git_fingerprint_survives_a_database_loss(tmp_path):
     """
     cfg = load({"db_path": tmp_path / "fp.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     c.post("/api/handoff", json=body("fp", prompt="carry on", **FP))
     store.close()
 
@@ -836,7 +837,7 @@ def test_an_edited_prompt_keeps_the_rest_of_its_record_through_a_database_loss(t
     handoff came back from `rm bridge.db` as an ordinary `next`."""
     cfg = load({"db_path": tmp_path / "ed.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     c.post("/api/handoff", json=body(
         "ed", prompt="first draft", kind="blocked",
         parent_handoff_id="p1", parent_outcome="partial", **FP,
@@ -956,7 +957,7 @@ def test_the_thread_survives_a_database_loss(tmp_path):
     there would take every verdict in the project's history with it."""
     cfg = load({"db_path": tmp_path / "t.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     c.post("/api/handoff", json=body("parent"))
     c.post("/api/handoff", json=body("child", session_id="s2",
                                      parent_handoff_id="parent",
@@ -1830,7 +1831,7 @@ def test_a_stale_git_probe_renders_the_last_good_state_and_its_age(tmp_path):
         pid, GitState(status="ok", branch="cached-branch"), probed_at=1_780_000_000,
     )
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     text = c.get(f"/project/{pid}").text
 
     assert "cached-branch" in text, "the last good branch was not shown"
@@ -1877,7 +1878,7 @@ def test_diagnostics_reads_the_LATEST_run_not_the_first(client):
 def test_diagnostics_counts_undrained_spool_files(tmp_path):
     cfg = load({"db_path": tmp_path / "d.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     # The live outbox IS `spool_dir`; `drained/` and `bad/` sit under it.
     cfg.spool_dir.mkdir(parents=True, exist_ok=True)
     (cfg.spool_dir / "x.json").write_text("{}")
@@ -1890,7 +1891,7 @@ def test_drained_spool_files_are_not_counted_as_depth(tmp_path):
     grow forever and permanently claim a backlog that was drained."""
     cfg = load({"db_path": tmp_path / "d2.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     (cfg.spool_dir / "drained").mkdir(parents=True, exist_ok=True)
     (cfg.spool_dir / "drained" / "x.json").write_text("{}")
     assert c.get("/api/diagnostics").json()["spool_depth"] == 0
@@ -2029,7 +2030,7 @@ def test_diagnostics_reports_terminal_agents_as_not_running(tmp_path, monkeypatc
     monkeypatch.setattr(agents, "probe", fake_probe)
     cfg = load({"db_path": tmp_path / "t.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     assert c.get("/api/diagnostics").json()["running_sessions"] == 1
     store.close()
 
@@ -2076,7 +2077,7 @@ def test_diagnostics_parse_errors_surface_under_needs_attention_with_cause_and_a
 def test_diagnostics_spool_backlog_surfaces_under_needs_attention(tmp_path):
     cfg = load({"db_path": tmp_path / "d3.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     # After app creation: `create_app` drains any spool files present at boot,
     # so a file written first would already be gone by request time.
     cfg.spool_dir.mkdir(parents=True, exist_ok=True)
@@ -2097,7 +2098,7 @@ def test_diagnostics_unavailable_liveness_surfaces_under_needs_attention(tmp_pat
     monkeypatch.setattr(agents, "probe", fake_probe)
     cfg = load({"db_path": tmp_path / "d4.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get("/diagnostics").text
     assert "registry sensor could not determine" in html
     assert "Check that Claude Code" in html
@@ -2145,7 +2146,7 @@ def test_diagnostics_attention_items_render_in_a_fixed_order_when_all_fire_toget
     cfg = load({"db_path": tmp_path / "d5.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
     store.record_index_run({"parse_errors": 2}, ran_at=1, duration_ms=1)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     cfg.spool_dir.mkdir(parents=True, exist_ok=True)
     (cfg.spool_dir / "x.json").write_text("{}")
 
@@ -2228,7 +2229,7 @@ def test_sse_emits_full_update_after_periodic_generation(tmp_path):
             generation = 1 if self.calls >= 3 else 0
             return RefreshStatus(generation=generation, index_at=100 + generation)
 
-    c = TestClient(create_app(store, cfg, refresh_coordinator=GenerationSequence()))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn, refresh_coordinator=GenerationSequence()))
     with c.stream("GET", "/events?max_ticks=2&interval=0") as response:
         frames = _frames("".join(response.iter_text()))
 
@@ -2282,7 +2283,7 @@ def test_sse_emits_on_a_queued_count_change_with_no_generation_bump(tmp_path, mo
 
     monkeypatch.setattr(store, "queued_handoffs", queued_handoffs)
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     with c.stream("GET", "/events?max_ticks=2&interval=0") as r:
         frames = _frames("".join(r.iter_text()))
     store.close()
@@ -2324,7 +2325,7 @@ def test_a_delta_carries_a_tombstone_when_a_session_ends(tmp_path, monkeypatch):
     ]
     monkeypatch.setattr(agents, "probe", lambda *a, **k: states.pop(0) if states
                         else AgentsState(status="ok", sessions=[]))
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     with c.stream("GET", "/events?max_ticks=2&interval=0") as r:
         frames = _frames("".join(r.iter_text()))
     store.close()
@@ -2369,7 +2370,7 @@ def test_a_single_sample_busy_to_idle_flap_never_reaches_the_wire(
     clock = iter([1000, 1000, 1000])
     monkeypatch.setattr(api, "now_epoch", lambda: next(clock, 1000))
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     with c.stream("GET", "/events?max_ticks=3&interval=0") as r:
         frames = _frames("".join(r.iter_text()))
     store.close()
@@ -2409,7 +2410,7 @@ def test_the_hold_releases_so_idle_is_delayed_and_not_suppressed(
     clock = iter([1000, 1000, 1010])
     monkeypatch.setattr(api, "now_epoch", lambda: next(clock, 1010))
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     with c.stream("GET", "/events?max_ticks=3&interval=0") as r:
         frames = _frames("".join(r.iter_text()))
     store.close()
@@ -2453,7 +2454,7 @@ def test_the_wire_payload_keys_unattributed_sessions_by_their_own_cwd(
                         cwd="/somewhere/unregistered", kind="interactive",
                         status="busy"),
         ]))
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     with c.stream("GET", "/events?max_ticks=1&interval=0") as r:
         payload = _frames("".join(r.iter_text()))[0][1]
     store.close()
@@ -2572,7 +2573,7 @@ def test_events_emits_promptly_on_a_bump_without_waiting_the_fallback(
     )
 
     notifier = ChangeNotifier()
-    c = TestClient(create_app(store, cfg, notifier=notifier))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn, notifier=notifier))
 
     def bump_soon():
         _time.sleep(0.05)
@@ -3080,7 +3081,7 @@ def test_the_unattributed_block_holds_the_same_status_the_cards_do(
     states = [state("busy"), state("idle")]
     monkeypatch.setattr(agents, "probe",
                         lambda *a, **k: states.pop(0) if states else state("idle"))
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     first = c.get("/").text
     second = c.get("/").text
     store.close()
@@ -3164,7 +3165,7 @@ def test_a_pinned_project_sorts_above_a_queued_handoff(tmp_path):
         id="h-pin", project_path="/p/busy", next_prompt="go", status="queued",
     ), busy)
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     body = c.get("/").text
     assert body.index(">busy<") < body.index(">quiet<"), "the handoff should lead"
     # Unpinned, `other`/`quiet` fall back to alphabetical order in Recent.
@@ -4076,7 +4077,7 @@ def test_detail_page_shows_session_meta_activity_when_present(tmp_path):
                 git_commits=2, git_pushes=1, duration_minutes=45,
                 uses_task_agent=True, uses_mcp=True, uses_web_search=True)
 
-    html = TestClient(create_app(store, cfg)).get(f"/project/{pid}?tab=sessions").text
+    html = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get(f"/project/{pid}?tab=sessions").text
 
     assert "3 files" in html
     assert "+120" in html and "40" in html
@@ -4099,7 +4100,7 @@ def test_detail_page_omits_token_fields_from_meta(tmp_path):
         pid)
     _write_meta(cfg, "s1", input_tokens=99999, output_tokens=88888, files_modified=1)
 
-    html = TestClient(create_app(store, cfg)).get(f"/project/{pid}?tab=sessions").text
+    html = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get(f"/project/{pid}?tab=sessions").text
 
     assert "99999" not in html and "88888" not in html
     store.close()
@@ -4116,7 +4117,7 @@ def test_detail_page_is_unchanged_when_meta_dir_is_empty(tmp_path):
                       ended_at="2026-07-30T10:00:00.000Z", tokens_in=5, tokens_out=5),
         pid)
 
-    r = TestClient(create_app(store, cfg)).get(f"/project/{pid}?tab=sessions")
+    r = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get(f"/project/{pid}?tab=sessions")
 
     assert r.status_code == 200
     assert "Worked" in r.text
@@ -4136,7 +4137,7 @@ def test_detail_page_survives_malformed_meta(tmp_path):
     (tmp_path / "meta").mkdir(parents=True)
     (tmp_path / "meta" / "s1.json").write_text("{broken", encoding="utf-8")
 
-    r = TestClient(create_app(store, cfg)).get(f"/project/{pid}?tab=sessions")
+    r = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get(f"/project/{pid}?tab=sessions")
 
     assert r.status_code == 200
     store.close()
@@ -4155,7 +4156,7 @@ def test_detail_page_hides_zero_activity_meta(tmp_path):
         pid)
     _write_meta(cfg, "s1")  # session_id only, all facts zero
 
-    html = TestClient(create_app(store, cfg)).get(f"/project/{pid}?tab=sessions").text
+    html = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)).get(f"/project/{pid}?tab=sessions").text
 
     assert "files" not in html.split("<table")[-1] or "0 files" not in html
     store.close()
@@ -4383,7 +4384,7 @@ def app_with_notifier_client(tmp_path):
     cfg = load({"db_path": tmp_path / "n.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
     notifier = ChangeNotifier()
-    app = create_app(store, cfg, notifier=notifier)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn, notifier=notifier)
     yield TestClient(app), notifier
     store.close()
 

@@ -6,6 +6,45 @@ import pytest
 REAL_BRIDGE_DIR = Path.home() / ".bridge"
 
 
+# Every directory-taking public writer in `spool`/`schedspool`/`launcher`,
+# plus the two spool helpers whose directory is a bare argument the
+# signature-keyed enumeration cannot see (`fsync_dir(directory)`,
+# `check_record_id(stem)`). `never_touch_the_real_bridge_dir` wraps each of
+# these so a call aimed at the real `~/.bridge` fails loudly instead of
+# writing there, and `test_launch_gate.py::
+# test_every_directory_taking_writer_is_guarded` re-derives this set by
+# inspection so the next writer added to either journal module — the way
+# `write_rejected` was, and shipped unguarded — fails there instead of in
+# a user's real spool.
+GUARDED_WRITERS = frozenset({
+    ("spool", "write"), ("spool", "write_rejected"), ("spool", "journal"),
+    ("spool", "journal_status"), ("spool", "drain"),
+    ("spool", "rebuild_if_empty"), ("spool", "pending"),
+    ("spool", "pending_count"), ("spool", "fsync_dir"),
+    ("spool", "check_record_id"),
+    ("schedspool", "journal"), ("schedspool", "journal_status"),
+    ("schedspool", "rebuild_if_empty"),
+    ("launcher", "write_prompt_file"), ("launcher", "gc_prompt_files"),
+})
+
+# The guard message names the `Config` field a test should override. Every
+# writer above takes its directory as a named field except the two spool
+# helpers, whose caller is `spool` itself — `_atomic_write` and
+# `launcher.write_prompt_file` — so naming a field there would point the
+# reader at an override their call site does not have.
+GUARD_OVERRIDE = {("spool", "fsync_dir"): "spool_dir",
+                  ("spool", "check_record_id"): "spool_dir"}
+
+
+class RealSessionSpawned(BaseException):
+    """A test reached the real process-spawn path. Deliberately not `Exception`.
+
+    Same reason as `RealBridgeDirTouched` below: `scheduler.tick` catches every
+    `Exception` per job, so a guard that raised one would be swallowed and the
+    job quietly recorded `indeterminate` while the test looked green.
+    """
+
+
 class RealBridgeDirTouched(BaseException):
     """Deliberately not an `Exception`.
 
@@ -139,32 +178,27 @@ def never_touch_the_real_bridge_dir(tmp_path, monkeypatch):
 
         return wrapper
 
-    # Every spool entry point that takes a directory belongs here. `journal_status`
-    # is Phase 3's and was added to this tuple with it: a writer that is missing
-    # from the list is not guarded at all, and the omission is invisible until a
-    # test has already written to the real spool.
-    for name in ("write", "journal", "journal_status", "drain", "rebuild_if_empty",
-                 "pending", "pending_count"):
-        monkeypatch.setattr(spool, name,
-                            guarded("spool", name, getattr(spool, name), "spool_dir"))
-
-    # Same contract for the scheduled-run journal. `rebuild_if_empty` lands
-    # with the replay task, the same way `journal_status` grew this block
-    # above.
-    for name in ("journal", "journal_status", "rebuild_if_empty"):
-        monkeypatch.setattr(
-            schedspool, name,
-            guarded("schedspool", name, getattr(schedspool, name), "spool_dir"),
+    # Every spool/schedspool/launcher entry point that takes a directory
+    # belongs in `GUARDED_WRITERS` above. `journal_status` is Phase 3's and
+    # was added to this set with it; `write_rejected` arrived later without
+    # an entry, so a refused-handoff write aimed at the real spool would
+    # have gone through unguarded. The completeness test in
+    # test_launch_gate.py re-derives the set by inspection so the next
+    # omission fails there. The launcher's writers take `launches_dir`
+    # rather than a `Config` precisely so this guard can see the path: an
+    # argument-inspecting wrapper cannot look inside a dataclass.
+    # `launch()` calls both through the module global, so patching here
+    # intercepts the internal calls too.
+    modules = {"spool": spool, "schedspool": schedspool, "launcher": launcher}
+    for module_name, name in sorted(GUARDED_WRITERS):
+        module = modules[module_name]
+        override = GUARD_OVERRIDE.get(
+            (module_name, name),
+            "launches_dir" if module_name == "launcher" else "spool_dir",
         )
-
-    # The launcher's writers take `launches_dir` rather than a `Config` precisely
-    # so this guard can see the path: an argument-inspecting wrapper cannot look
-    # inside a dataclass. `launch()` calls both through the module global, so
-    # patching here intercepts the internal calls too.
-    for name in ("write_prompt_file", "gc_prompt_files"):
         monkeypatch.setattr(
-            launcher, name,
-            guarded("launcher", name, getattr(launcher, name), "launches_dir"),
+            module, name,
+            guarded(module_name, name, getattr(module, name), override),
         )
 
     # `_update_dir()` is a bare global lookup at every call site
@@ -196,6 +230,76 @@ def never_touch_the_real_bridge_dir(tmp_path, monkeypatch):
 
     monkeypatch.setattr(update.UpdateChecker, "__init__",
                         hermetic_update_checker_init)
+
+
+def fake_launch_fn(store, cfg, spec, handoff_id=None, **kwargs):
+    """The innocent double for the default wiring. Records its calls and
+    returns a started result, so a route test that fires a launch route
+    through a default-configured app sees the request recorded and
+    answered — never a real spawn. It is the only thing a `create_app`
+    under test is ever wired with unless the test says otherwise: the
+    app factory refuses to build without an explicit `launch_fn`, and
+    every call site in the suite passes this (or its own steering double)
+    — there is no per-test fixture to remember, which is the point."""
+    from bridge import launcher
+
+    fake_launch_fn.calls.append((spec, handoff_id))
+    return launcher.LaunchResult(launch_id="fake-launch", outcome="started")
+
+
+fake_launch_fn.calls = []
+
+
+@pytest.fixture(autouse=True)
+def never_spawn_a_real_session(monkeypatch):
+    """Refuse the uninjected form of `launcher.launch` in every test.
+
+    `create_app`, `scheduler.tick` and `run_scheduler` all require an
+    explicit `launch_fn` now, so the real spawner is unreachable through
+    them by omission. What remains reachable is the function itself: a
+    test that calls `launcher.launch(...)` without substituting `run=`
+    defaults to `subprocess.run`, which shells out to `/usr/bin/osascript`
+    (terminal mode) or to the real `claude` binary (background mode —
+    `fake_claude` tests pass no `run=` at all, relying on the fake binary
+    on PATH). That second seam is load-bearing and stays open: the
+    refusal keys on `run` being omitted/None AND the resolved `claude`
+    not lying under a tmp dir, which is exactly the shape the
+    `fake_claude` fixture produces. An explicit `run=` double
+    (`recorder(...)` in test_launcher.py) never reaches the check.
+
+    The refusal is `RealSessionSpawned`, a `BaseException`, because
+    `scheduler.tick` swallows every `Exception` per job: an ordinary error
+    here would be recorded as `indeterminate` and the suite would stay
+    green while a session spawned.
+    """
+    from bridge import launcher
+
+    real_launch = launcher.launch
+
+    def guarded_launch(*args, **kwargs):
+        if kwargs.get("run") is None:
+            which = kwargs.get("which") or launcher.shutil.which
+            try:
+                resolved = which("claude")
+            except Exception:  # noqa: BLE001 - the real launch will refuse properly
+                resolved = None
+            under_tmp = bool(
+                resolved
+                and resolved.startswith(
+                    ("/private/var/folders/", "/tmp/", "/var/folders/")
+                )
+            )
+            if not under_tmp:
+                raise RealSessionSpawned(
+                    "launcher.launch() was called with no injected run= and "
+                    "no fake claude on PATH — the real subprocess.run would "
+                    "shell out to /usr/bin/osascript or the real claude. "
+                    "Pass run=<recording double>, or use test_launcher's "
+                    "fake-claude-on-PATH fixture."
+                )
+        return real_launch(*args, **kwargs)
+
+    monkeypatch.setattr(launcher, "launch", guarded_launch)
 
 
 @pytest.fixture(autouse=True)

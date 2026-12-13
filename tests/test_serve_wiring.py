@@ -18,6 +18,7 @@ from bridge.notify import ChangeNotifier
 from bridge.refresh import RefreshCoordinator
 from bridge.store import Store
 from bridge.api import create_app
+from tests.conftest import fake_launch_fn
 
 DEMO = "/Users/you/dev/demo"
 
@@ -51,7 +52,7 @@ def test_api_refresh_wakes_the_notifier_when_wired_like_production(tmp_path):
     coord = RefreshCoordinator(
         store, cfg, reindex_fn=lambda s, c: IndexStats(), on_change=notifier.bump
     )
-    app = create_app(store, cfg, refresh_coordinator=coord, notifier=notifier)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn, refresh_coordinator=coord, notifier=notifier)
     client = TestClient(app)
 
     before = notifier.revision
@@ -68,7 +69,7 @@ def test_patch_schedule_bumps_the_notifier(tmp_path):
     coord = RefreshCoordinator(
         store, cfg, reindex_fn=lambda s, c: IndexStats(), on_change=notifier.bump
     )
-    app = create_app(store, cfg, refresh_coordinator=coord, notifier=notifier)
+    app = create_app(store, cfg, launch_fn=fake_launch_fn, refresh_coordinator=coord, notifier=notifier)
     client = TestClient(app)
 
     jid = client.post("/api/schedule", json={

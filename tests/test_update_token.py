@@ -2,6 +2,7 @@ import os
 import stat
 
 import bridge.update as U
+from tests.conftest import fake_launch_fn
 
 
 def test_token_created_0600_and_stable(monkeypatch, tmp_path):
@@ -41,7 +42,7 @@ def test_token_meta_in_panel(tmp_path, monkeypatch):
     cfg = load({"db_path": tmp_path / "a.db", "spool_dir": tmp_path / "s",
                 "claude_projects_dir": projects})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get("/").text
     assert 'name="bridge-update-token"' in html
     store.close()

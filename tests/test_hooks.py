@@ -16,6 +16,7 @@ from bridge.cards import build_cards, live_priority
 from bridge.config import load
 from bridge.models import AgentsState, GitState, LiveSession, SessionRecord
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 SID = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
 OTHER = "bbbbbbbb-cccc-dddd-eeee-ffffffffffff"
@@ -104,7 +105,7 @@ def test_forget_reconciles_against_the_liveness_sensor():
 def app(tmp_path):
     cfg = load({"db_path": tmp_path / "h.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    application = create_app(store, cfg)
+    application = create_app(store, cfg, launch_fn=fake_launch_fn)
     yield TestClient(application), store, application
     store.close()
 
@@ -211,7 +212,7 @@ def test_a_bug_inside_record_cannot_escape_into_the_posting_session(tmp_path,
     monkeypatch.setattr(hooks.HookState, "record", boom)
     cfg = load({"db_path": tmp_path / "b.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     r = c.post("/api/hooks", json=notification("permission_prompt"))
     store.close()
 

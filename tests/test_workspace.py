@@ -18,6 +18,7 @@ from bridge.models import (
 )
 from bridge.store import WORKED_TOKENS, Store
 from bridge.workspace import build_workspace
+from tests.conftest import fake_launch_fn
 
 
 def _cfg(tmp_path):
@@ -382,7 +383,7 @@ def _client(tmp_path):
     cfg = load({"db_path": tmp_path / "route.db", "spool_dir": tmp_path / "spool"})
     store = Store(cfg.db_path)
     pid = store.upsert_project("/p/workspace", "workspace-project")
-    return TestClient(create_app(store, cfg)), store, pid
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store, pid
 
 
 def _active_tab(html, pid):
@@ -494,7 +495,7 @@ def _client_with_handoff(tmp_path, with_session=True):
         id="h1", project_path="/p/current-ui", next_prompt="keep going " * 30,
         summary="finish the thing", created_at=1,
     ), pid)
-    return TestClient(create_app(store, cfg)), store, pid
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store, pid
 
 
 def test_current_tab_exposes_interactive_hooks_keyed_off_the_queued_handoff(tmp_path):
@@ -672,7 +673,7 @@ def test_two_handoffs_render_two_blocks(tmp_path):
         summary="UI work", created_at=2,
     ), pid)
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get(f"/project/{pid}?tab=current").text
 
     assert 'data-handoff-section="h1"' in html
@@ -704,7 +705,7 @@ def test_stacked_launch_bands_get_unique_ids_per_handoff(tmp_path):
         summary="UI work", created_at=2,
     ), pid)
 
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
     html = c.get(f"/project/{pid}?tab=current").text
 
     # Every id on the page is unique -- the real symptom a collision produces.
@@ -910,7 +911,7 @@ def _client_with_history(tmp_path):
         id="l1", project_id=pid, mode="terminal", prompt="go", launched_at=1,
         outcome="started",
     ))
-    return TestClient(create_app(store, cfg)), store, pid
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store, pid
 
 
 def test_each_history_tab_wraps_its_table_in_the_shared_scroll_region(tmp_path):
@@ -950,7 +951,7 @@ def test_history_pager_offers_next_and_previous_across_a_full_window(tmp_path):
         store.upsert_session(SessionRecord(
             session_id=f"s{i}", transcript_path=f"/t/s{i}", ended_at=_ended(60 - i),
         ), pid)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     first = c.get(f"/project/{pid}?tab=sessions").text
     assert "Showing 1–50 of 51" in first
@@ -1015,7 +1016,7 @@ def test_sorting_reorders_rows_and_marks_the_active_header_end_to_end(tmp_path):
         session_id="aaa", transcript_path="/t/aaa", title="aaa-session",
         ended_at=_ended(9), model="claude-opus-5",
     ), pid)
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     html = c.get(f"/project/{pid}?tab=sessions&sort=model&dir=asc").text
     assert 'aria-sort="ascending"' in html
@@ -1037,7 +1038,7 @@ def test_filtering_narrows_rows_and_marks_the_active_chip_end_to_end(tmp_path):
         id="lerr", project_id=pid, mode="terminal", prompt="b",
         launched_at=200, outcome="error",
     ))
-    c = TestClient(create_app(store, cfg))
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
 
     html = c.get(f"/project/{pid}?tab=launches&filter=error").text
     # The error chip is active; the started row is filtered out of the total.
@@ -1429,7 +1430,7 @@ def _client_with_stack(tmp_path, overtaken: int, worked: bool = True):
         ended_at=_ended(5),
         tokens_in=WORKED_TOKENS if worked else 11, tokens_out=0,
     ), pid)
-    return TestClient(create_app(store, cfg)), store, pid
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store, pid
 
 
 def test_every_stacked_handoff_offers_the_same_labelled_launch_control(tmp_path):

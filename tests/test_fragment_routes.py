@@ -14,6 +14,7 @@ from bridge.api import create_app
 from bridge.config import load
 from bridge.models import SessionRecord
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 ROUTES = [("/", "overview"), ("/projects", "projects"), ("/schedule", "schedule"),
           ("/diagnostics", "diagnostics"), ("/settings", "settings")]
@@ -38,7 +39,7 @@ def c(tmp_path):
                       tokens_out=5),
         pid,
     )
-    yield TestClient(create_app(store, cfg)), pid
+    yield TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), pid
     store.close()
 
 

@@ -15,6 +15,7 @@ from bridge.api import create_app
 from bridge.config import load
 from bridge.settings_view import build_settings
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 
 def _cfg(tmp_path, **overrides):
@@ -239,7 +240,7 @@ def test_default_settings_path_never_reads_the_real_claude_settings(tmp_path, mo
 def _route_client(tmp_path, **cfg_overrides):
     cfg = _cfg(tmp_path, **cfg_overrides)
     store = Store(cfg.db_path)
-    return TestClient(create_app(store, cfg)), cfg
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), cfg
 
 
 def test_settings_route_returns_200_with_exactly_one_h1(tmp_path):

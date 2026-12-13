@@ -280,7 +280,9 @@ def run_db_command(argv: list[str] | None = None) -> int:
     except Exception:  # noqa: BLE001 - the periodic refresh still covers changes
         log.exception("file watcher failed to start; falling back to periodic reindex")
     t = threading.Thread(
-        target=scheduler.run_scheduler, args=(store, cfg, stop), daemon=True
+        target=scheduler.run_scheduler,
+        args=(store, cfg, stop, launcher.launch),
+        daemon=True,
     )
     t.start()
 
@@ -295,7 +297,8 @@ def run_db_command(argv: list[str] | None = None) -> int:
 
     try:
         uvicorn.run(
-            create_app(store, cfg, refresh_coordinator=refresh_coordinator,
+            create_app(store, cfg, launch_fn=launcher.launch,
+                       refresh_coordinator=refresh_coordinator,
                        notifier=notifier, update_checker=update_checker),
             host="127.0.0.1", port=cfg.port,
         )

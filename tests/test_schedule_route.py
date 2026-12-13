@@ -19,6 +19,7 @@ from bridge.models import ScheduledRun
 from bridge.overview import ScheduleRow as OverviewScheduleRow
 from bridge.schedule_view import ScheduleModel, build_schedule
 from bridge.store import Store
+from tests.conftest import fake_launch_fn
 
 TPL = Path(__file__).resolve().parent.parent / "src" / "bridge" / "templates"
 
@@ -314,7 +315,7 @@ def _client(tmp_path) -> tuple[TestClient, Store]:
     cfg = _cfg(tmp_path)
     store = Store(cfg.db_path)
     store.upsert_project("/p/proj", "proj")
-    return TestClient(create_app(store, cfg)), store
+    return TestClient(create_app(store, cfg, launch_fn=fake_launch_fn)), store
 
 
 def test_schedule_route_default_view_renders_groups_in_order(tmp_path):
