@@ -1225,7 +1225,11 @@ class Store:
     # Only `status == "ok"` is written and only `status == "unavailable"` reads
     # it back: `unavailable` is the one genuinely transient outcome (timeout,
     # disk asleep), while `not_a_repo` is stable truth and must be allowed to
-    # say so rather than showing a fossil.
+    # say so rather than showing a fossil. `delete_git_cache` is what makes
+    # `not_a_repo` more than a per-build answer: without eviction the row
+    # would outlive the repo it described, and every later cache-only route
+    # (the workspace page, which probes nothing live) would keep serving the
+    # fossil as if the repo still existed.
 
     def put_git_cache(self, project_id: int, git: GitState, probed_at: int) -> None:
         with self._lock:
@@ -1261,6 +1265,16 @@ class Store:
             GitState(**{k: v for k, v in payload.items() if k in known}),
             row["probed_at"],
         )
+
+    def delete_git_cache(self, project_id: int) -> None:
+        """Drop a project's cached probe row. Eviction, not a write of the
+        `not_a_repo` state -- the cache holds ok rows only, and a missing row
+        is the honest "nothing known-good to fall back to" answer. Called when
+        a real probe settles `not_a_repo` (see `cards._settle_cache`)."""
+        with self._lock:
+            self.conn.execute(
+                "DELETE FROM git_cache WHERE project_id=?", (project_id,)
+            )
 
     def token_series(self, project_id: int, days: int, now: int) -> list[int]:
         """Daily token totals, oldest first, exactly `days` long.

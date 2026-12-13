@@ -256,15 +256,20 @@ def test_not_a_repo_is_reported_not_papered_over(store, tmp_path):
     assert card.git.cached_at is None
 
 
-def test_not_a_repo_does_not_overwrite_a_good_cached_state(store, tmp_path):
-    """It neither reads nor WRITES: a repo that briefly looks absent must not
-    destroy the state a later `unavailable` would want to fall back to."""
+def test_not_a_repo_evicts_the_cached_state(store, tmp_path):
+    """`not_a_repo` is a DEFINITIVE answer, unlike `unavailable`: a deleted
+    repo's last-known-good row must be evicted, not kept, or every cache-only
+    route (the workspace page, whose stand-in probe only ever returns
+    `unavailable`) serves the fossil Clean/Synced forever while Overview --
+    which probes for real -- honestly reports not-a-repo. Eviction is what
+    makes the fossil a fallback for transient failures only."""
     cfg = load({"db_path": tmp_path / "c.db"})
     pid = add(store, "/p/nr", "nr", "s-nr", "2026-07-30T10:00:00.000Z")
     build_cards(store, cfg, probe_fn=lambda p: GitState(status="ok", branch="main"))
-    build_cards(store, cfg, probe_fn=lambda p: GitState(status="not_a_repo"))
-    state, _ = store.get_git_cache(pid)
-    assert state.branch == "main"
+    assert store.get_git_cache(pid) is not None
+    card = build_cards(store, cfg, probe_fn=lambda p: GitState(status="not_a_repo"))[0]
+    assert card.git.status == "not_a_repo"     # never fossil-substituted
+    assert store.get_git_cache(pid) is None    # row gone, not overwritten
 
 
 def test_a_cache_payload_from_another_version_does_not_crash(store, tmp_path):
