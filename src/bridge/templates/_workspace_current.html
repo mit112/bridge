@@ -10,7 +10,14 @@
       <p>Saved from the last handoff and ready to continue.</p>
     </header>
 
-    <section class="continuation-panel" aria-label="Next session">
+    {# `tabindex="-1"` + `data-handoff-focus-fallback`: the one node here that
+       outlives every handoff row, so launch.js's dismiss handlers can move
+       focus here BEFORE the clicked Dismiss button is hidden -- hiding the
+       focused control without that drops focus to <body> (WCAG 2.4.3), the
+       same fallback schedule.js's focus-to-section gives its rows. -1 keeps
+       it out of the tab order: focusable only by this move, never a stop. #}
+    <section class="continuation-panel" aria-label="Next session" tabindex="-1"
+             data-handoff-focus-fallback>
       <p class="empty" data-handoff-empty="{{ card.project_id }}" {% if card.handoffs %}hidden{% endif %}>
         No queued handoff for this project.
       </p>
