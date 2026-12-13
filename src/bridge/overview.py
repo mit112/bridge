@@ -120,6 +120,12 @@ class ProjectSummary:
     tokens_today: int
     tokens_5h: int
     pinned: bool
+    # `GitState.status` (ok | not_a_repo | unavailable), carried so a template
+    # can refuse to read a failed probe's `dirty_count=0`/None ahead/behind as
+    # "Clean"/"Synced" -- the defaults `GitState` itself gives an unprobed repo.
+    # Defaulted to "unavailable" so a row built without it reads as unsure
+    # rather than as clean; `project_summary` always sets it from the card.
+    git_status: str = "unavailable"
     # Upstream divergence, None when the branch has no upstream. Surfaced as a
     # "Remote" column on the Projects index, mirroring the detail page's
     # workspace fact; behind takes precedence over ahead, else "Synced".
@@ -576,6 +582,7 @@ def project_summary(card: Card, now: int) -> ProjectSummary:
         tokens_today=card.tokens_today,
         tokens_5h=card.tokens_5h,
         pinned=card.pinned,
+        git_status=card.git.status,
         ahead=card.git.ahead,
         behind=card.git.behind,
         needs_attention=needs_attention(card),
