@@ -18,7 +18,7 @@ to open its own `Store` — now POSTs `/api/refresh` to a panel answering on the
 configured port and only touches the database when the connection is *refused*,
 and `bridge backfill` refuses outright while a panel answers (there is no
 backfill endpoint to delegate to), so running either beside `serve` still
-leaves exactly one writer. `serve` itself takes an flock beside its database
+leaves exactly one writer. `serve` itself takes a flock beside its database
 before opening the `Store`, so a second panel — on any port — is refused
 before the boot reconcile can journal a flip of the first panel's in-flight
 rows. Most of
