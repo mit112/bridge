@@ -13,6 +13,24 @@ def test_token_created_0600_and_stable(monkeypatch, tmp_path):
     assert U.read_or_create_token() == t1   # stable across calls
 
 
+def test_token_recreation_tightens_a_loose_file_to_0600(monkeypatch, tmp_path):
+    """`os.open(..., 0o600)` only sets the mode when it *creates* the file, so
+    recreating over a pre-existing loose file would keep that file world-readable
+    unless the explicit `os.chmod` runs. The chmod is what guarantees 0600 in
+    every case; dropping it must be measurable here."""
+    monkeypatch.setattr(U, "_update_dir", lambda: tmp_path)
+    loose = tmp_path / "token"
+    loose.write_text("old")
+    os.chmod(loose, 0o644)
+    # An empty loose file is recreated with a fresh token (the reuse path only
+    # returns a non-empty value), tightening the mode on the way.
+    loose.write_text("")
+    os.chmod(loose, 0o644)
+
+    assert U.read_or_create_token() != "old"
+    assert stat.S_IMODE(os.stat(loose).st_mode) == 0o600
+
+
 def test_token_meta_in_panel(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from bridge.api import create_app

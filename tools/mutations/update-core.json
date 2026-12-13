@@ -92,10 +92,10 @@
     "expect_count": 1
   },
   {
-    "name": "replace the constant-time token comparison with a plain equality that accepts any non-empty bearer",
+    "name": "drop the bearer comparison altogether, so any non-empty token is accepted (compare_digest itself is timing-only and equivalent under ==)",
     "file": "src/bridge/api.py",
     "old": "        if not presented or not secrets.compare_digest(presented, expected):",
-    "new": "        if not presented or presented != expected:",
+    "new": "        if not presented:",
     "tests": [
       "tests/test_api_update_endpoint.py::test_rejects_wrong_token"
     ],
