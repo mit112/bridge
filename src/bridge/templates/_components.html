@@ -38,15 +38,22 @@
        leads with the branch. Overview's flat Recent list keeps the pill. #}
     {% if show_status %}{{ status_pill(summary.status_word) }}{% endif %}
     {% if summary.branch %}<span class="project-row__branch">{{ summary.branch }}</span>{% endif %}
-    {% if summary.dirty_count %}<span class="project-row__dirty">{{ summary.dirty_count }} dirty</span>{% endif %}
+    {# `git_status` guards the dirty count: a failed/not-a-repo probe carries
+       `dirty_count=0` by default, so an absent chip already reads clean; the
+       guard keeps a hand-built row from turning that into a dirty claim, and
+       keeps the chip's absence meaning "no dirty work was observed" only when
+       a repo was actually probed. #}
+    {% if summary.git_status == "ok" and summary.dirty_count %}<span class="project-row__dirty">{{ summary.dirty_count }} dirty</span>{% endif %}
     {% if summary.last_session_title %}
     <span class="project-row__session card__note">{{ summary.last_session_title }}{% if summary.last_session_age_seconds is not none %} · {{ _duration_seconds(summary.last_session_age_seconds) }} ago{% endif %}</span>
     {% endif %}
   </span>
   {% if show_remote %}
   {# Mirrors the detail page's Remote workspace fact: behind wins over ahead,
-     else Synced. No upstream (both None) also reads Synced. #}
-  <span class="project-row__remote">{% if summary.behind %}{{ summary.behind }} behind{% elif summary.ahead %}{{ summary.ahead }} ahead{% else %}Synced{% endif %}</span>
+     else Synced. No upstream (both None) also reads Synced. A failed probe
+     (`git_status` != "ok") must never fall through to Synced: its None
+     ahead/behind mean "not observed", not "nothing outstanding". #}
+  <span class="project-row__remote">{% if summary.git_status != "ok" %}—{% elif summary.behind %}{{ summary.behind }} behind{% elif summary.ahead %}{{ summary.ahead }} ahead{% else %}Synced{% endif %}</span>
   {% endif %}
   <span class="project-row__action">
     <a class="btn" href="/project/{{ summary.project_id }}">Open project</a>

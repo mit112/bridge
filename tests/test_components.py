@@ -26,6 +26,9 @@ def _summary(**overrides):
         path="/x/demo",
         status_word="queued",
         branch="main",
+        # An ok probe: the row's dirty/remote facts are only claims when a
+        # repo was actually probed (see the git_status guards below).
+        git_status="ok",
         dirty_count=3,
         last_session_title="Did work",
         last_session_age_seconds=7200,
@@ -64,6 +67,43 @@ def test_project_summary_row_clamps_negative_age_to_zero():
 def test_project_summary_row_omits_dirty_when_clean():
     html = _module().project_summary_row(_summary(dirty_count=0))
     assert "dirty" not in html
+
+
+def test_project_summary_row_remote_never_reads_synced_for_an_unprobed_repo():
+    """The Remote column used to fall through to "Synced" whenever ahead and
+    behind were both falsy -- which is also exactly what a failed probe
+    carries, so a repo Bridge could not read was certified synced. Only an
+    `ok` probe may say anything about divergence."""
+    for status, dirty in (("unavailable", 0), ("not_a_repo", 0), ("ok", 0)):
+        html = _module().project_summary_row(
+            _summary(git_status=status, dirty_count=dirty, ahead=None, behind=None),
+            show_remote=True,
+        )
+        remote = html.split("project-row__remote", 1)[1].split("</span>", 1)[0]
+        if status == "ok":
+            assert "Synced" in remote, remote
+        else:
+            assert "Synced" not in remote, (status, remote)
+            assert "—" in remote, (status, remote)
+
+
+def test_project_summary_row_behind_still_wins_over_ahead_on_ok():
+    html = _module().project_summary_row(
+        _summary(git_status="ok", behind=3, ahead=1), show_remote=True,
+    )
+    assert "3 behind" in html
+    assert "Synced" not in html
+
+
+def test_project_summary_row_dirty_chip_requires_an_ok_probe():
+    """A hand-built row carrying a dirty count on a non-ok status must not
+    render a dirty claim the probe never made."""
+    html = _module().project_summary_row(
+        _summary(git_status="unavailable", dirty_count=5)
+    )
+    assert "5 dirty" not in html
+    html = _module().project_summary_row(_summary(git_status="ok", dirty_count=5))
+    assert "5 dirty" in html
 
 
 def test_project_summary_row_escapes_untrusted_fields():

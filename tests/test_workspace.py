@@ -1220,11 +1220,16 @@ def test_history_tables_use_tabular_numerals():
 # --- The Project state card must not show the raw live enum -----------------
 
 
-def _render_current(live_status, git_state=None):
+def _render_current(live_status, git_state=None, card_git=None):
     """`_workspace_current.html` rendered on its own, the way test_components
     renders the shared macros: the route reaches this template through
     `build_workspace`, which takes its live session from the sensor, and the
-    projection under test here is the template's, not the sensor's."""
+    projection under test here is the template's, not the sensor's.
+
+    `git_state` is `model.git` (the cached probe); `card_git` is `card.git`
+    (the settled probe the card build resolved). They default together the
+    way the live route leaves them most of the time: an ok probe on the card
+    and no cache row yet."""
     from jinja2 import Environment, FileSystemLoader
 
     from bridge.config import ModelChoice, PermissionChoice
@@ -1236,7 +1241,8 @@ def _render_current(live_status, git_state=None):
     register_template_filters(env)
     card = Card(
         project_id=7, path="/p/demo", name="demo", session=None,
-        git=GitState(status="ok"), tokens_today=0, tokens_5h=0,
+        git=card_git if card_git is not None else GitState(status="ok"),
+        tokens_today=0, tokens_5h=0,
         live=LiveSession(session_id="s1", cwd="/p/demo", kind="interactive",
                          status=live_status),
         launch_models=[ModelChoice("sonnet", "Sonnet")],
@@ -1283,6 +1289,91 @@ def test_recent_activity_lists_only_things_a_person_did():
     # A cache hit is the only state that ever rendered the line at all.
     html = _render_current("busy", git_state=GitState(status="ok", cached_at=1_780_000_000))
     assert "Project state indexed" not in html
+
+
+# --- Honest git facts: a failed/absent probe must not read Clean/Synced ------
+#
+# `GitState` defaults `dirty_count=0` and ahead/behind `None` on EVERY non-ok
+# state, so the Working tree/Remote row fell through to "Clean"/"Synced" for a
+# repo that could not be read at all -- asserting a repo state never observed.
+# `drift`/`cards._is_stale` already guard on `status == "ok"`; these are the
+# first assertions pinning the guard in the templates.
+
+
+def _fact(html, label):
+    import re
+    m = re.search(rf"<dt>{label}</dt><dd[^>]*>(.*?)</dd>", html, re.S)
+    assert m is not None, f"no {label} fact rendered"
+    return re.sub(r"<[^>]+>", "", m.group(1)).strip()
+
+
+def test_project_state_unavailable_probe_never_reads_clean_or_synced():
+    """No cache row and the card build's probe failed (`unavailable`): the
+    Branch fact already said "Unavailable"; Working tree/Remote now say what
+    was actually learned -- nothing -- instead of certifying a clean, synced
+    tree nobody looked at."""
+    from bridge.models import GitState
+
+    html = _render_current("busy", card_git=GitState(status="unavailable"))
+    assert _fact(html, "Branch") == "Unavailable"
+    assert _fact(html, "Working tree") == "Unavailable"
+    assert _fact(html, "Remote") == "—"
+
+
+def test_project_state_not_a_repo_says_so_instead_of_clean():
+    """A project directory that is not a git repo: `not_a_repo` is stable
+    truth the cache never stores, so it arrives on `card.git` with no cache
+    row -- Working tree names it and Remote has nothing to compare."""
+    from bridge.models import GitState
+
+    html = _render_current("busy", card_git=GitState(status="not_a_repo"))
+    assert _fact(html, "Working tree") == "Not a repo"
+    assert _fact(html, "Remote") == "—"
+    assert "Clean" not in html
+
+
+def test_project_state_clean_ok_repo_still_reads_clean_and_synced():
+    """The guard must not eat the honest case: a probed-clean repo with no
+    upstream divergence ("Synced" conflating no-upstream, as documented)
+    renders exactly as before."""
+    from bridge.models import GitState
+
+    html = _render_current("busy", card_git=GitState(
+        status="ok", branch="main", dirty_count=0,
+    ))
+    assert _fact(html, "Working tree") == "Clean"
+    assert _fact(html, "Remote") == "Synced"
+
+
+def test_project_state_dirty_ok_repo_names_the_changes():
+    """A probed-dirty repo keeps its count and its risk class, and ahead/
+    behind still read behind-first off the same probe."""
+    from bridge.models import GitState
+
+    html = _render_current("busy", card_git=GitState(
+        status="ok", branch="main", dirty_count=2, ahead=1, behind=3,
+    ))
+    assert _fact(html, "Working tree") == "2 files changed"
+    assert _fact(html, "Remote") == "3 behind"
+    assert 'class="workspace-fact--risk"' in html
+
+
+def test_project_state_cached_fossil_keeps_last_known_good_values():
+    """The fossil path: the probe failed NOW (`unavailable` on the card) but
+    the cache holds an older ok row. The facts keep showing that last-known-
+    good state -- the cache-with-`cached_at` "Indexed … ago" disclosure lives
+    in the shell header, not this card, by design -- and crucially do not
+    degrade to Unavailable just because this look's probe timed out."""
+    from bridge.models import GitState
+
+    html = _render_current(
+        "busy",
+        git_state=GitState(status="ok", branch="main", dirty_count=2,
+                           ahead=1, behind=3, cached_at=1_780_000_000),
+        card_git=GitState(status="unavailable"),
+    )
+    assert _fact(html, "Working tree") == "2 files changed"
+    assert _fact(html, "Remote") == "3 behind"
 
 
 # --- Lane D: the stacked-handoff surface on the Current tab ------------------
