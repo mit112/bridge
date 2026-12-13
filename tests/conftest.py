@@ -297,10 +297,16 @@ def never_spawn_a_real_session(monkeypatch):
                 resolved = which("claude")
             except Exception:  # noqa: BLE001 - the real launch will refuse properly
                 resolved = None
+            # Both roots appear in canonical (/private/…) and symlink
+            # (/var/folders, /tmp) spellings: on macOS `/tmp` → `/private/tmp`
+            # and `/var` → `/private/var`, and `which`/tmp_path resolution
+            # can hand back either. `/tmp/` alone never prefix-matches the
+            # canonical `/private/tmp/…`, which is where pytest's tmp_path
+            # lands when TMPDIR is unset (falsify's scrubbed env, `env -i`).
             under_tmp = bool(
                 resolved
                 and resolved.startswith(
-                    ("/private/var/folders/", "/tmp/", "/var/folders/")
+                    ("/private/var/folders/", "/private/tmp/", "/tmp/", "/var/folders/")
                 )
             )
             if mode == "terminal" or not under_tmp:

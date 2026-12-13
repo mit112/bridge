@@ -181,6 +181,47 @@ def test_background_mode_with_a_tmp_claude_and_no_runner_is_allowed(
     )
 
 
+def test_background_mode_with_a_private_tmp_claude_and_no_runner_is_allowed(
+    tmp_path, monkeypatch
+):
+    """Regression for the canonical-spelling hole in the tripwire's tmp
+    allowlist: with TMPDIR unset (falsify's scrubbed env, `env -i`), pytest's
+    tmp_path resolves under /private/tmp/… — macOS's canonical tmp root —
+    while the allowlist carried only the symlink spelling "/tmp/…", which
+    never prefix-matches the canonical path. The uninjected background
+    launch was then refused with RealSessionSpawned on unmutated code, and
+    falsify reported it as CONTROL-FAILED (readable as a survivor).
+
+    `which` is pinned to the canonical prefix here rather than derived from
+    tmp_path, so the test discriminates the allowlist itself in any env.
+    Reverting "/private/tmp/" from the prefix tuple turns this red."""
+    store, cfg = _store_cfg(tmp_path)
+    spawned = []
+
+    def fake_subprocess_run(argv, **kwargs):
+        spawned.append(list(argv))
+        return subprocess.CompletedProcess(
+            argv, 0, stdout="backgrounded · deadbeef\n", stderr=""
+        )
+
+    monkeypatch.setattr(launcher.subprocess, "run", fake_subprocess_run)
+    canonical_tmp_claude = "/private/tmp/pytest-of-x/fakebin/claude"
+    try:
+        result = launcher.launch(
+            store, cfg,
+            LaunchSpec(project_path=str(tmp_path), prompt="go",
+                       mode="background"),
+            which=lambda _n: canonical_tmp_claude,
+        )
+    finally:
+        store.close()
+    assert result.outcome == "started", result.error
+    assert spawned and spawned[0][0] == canonical_tmp_claude and "--bg" in spawned[0], (
+        "background mode with a /private/tmp claude should have spawned the "
+        f"resolved fake binary, saw {spawned}"
+    )
+
+
 def test_an_injected_runner_still_reaches_the_real_launcher(tmp_path):
     """The control: the documented seam stays open. A test that substitutes
     `run=` records the osascript argv instead of executing it, so the
