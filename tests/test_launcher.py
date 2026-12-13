@@ -1340,7 +1340,12 @@ def test_a_project_path_that_is_not_a_directory_is_refused(
     missing = tmp_path / "not-here"
 
     with pytest.raises(LaunchError) as raised:
-        launcher.launch(store, cfg, spec(project_path=str(missing), mode=mode))
+        # `run=` is injected even though the refusal precedes any spawn: the
+        # conftest tripwire refuses the uninjected form outright (terminal
+        # mode unconditionally now), and this test targets the directory
+        # refusal, not the tripwire.
+        launcher.launch(store, cfg, spec(project_path=str(missing), mode=mode),
+                        run=recorder(proc(0)))
 
     assert "is not a directory" in str(raised.value)
 
@@ -1371,7 +1376,11 @@ def test_a_file_is_not_a_project_directory(store, cfg, tmp_path, fake_claude):
     a_file.write_text("not a project")
 
     with pytest.raises(LaunchError):
-        launcher.launch(store, cfg, spec(project_path=str(a_file)))
+        # `run=` injected for the same reason as the parametrized sibling
+        # above: terminal mode uninjected is refused by the tripwire before
+        # the directory check this test targets can run.
+        launcher.launch(store, cfg, spec(project_path=str(a_file)),
+                        run=recorder(proc(0)))
 
 
 # --- exec mode: the one launch that spawns nothing ---------------------------

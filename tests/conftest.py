@@ -233,21 +233,18 @@ def never_touch_the_real_bridge_dir(tmp_path, monkeypatch):
 
 
 def fake_launch_fn(store, cfg, spec, handoff_id=None, **kwargs):
-    """The innocent double for the default wiring. Records its calls and
-    returns a started result, so a route test that fires a launch route
-    through a default-configured app sees the request recorded and
-    answered — never a real spawn. It is the only thing a `create_app`
-    under test is ever wired with unless the test says otherwise: the
-    app factory refuses to build without an explicit `launch_fn`, and
-    every call site in the suite passes this (or its own steering double)
-    — there is no per-test fixture to remember, which is the point."""
+    """The innocent double for the default wiring. Returns a started result,
+    so a route test that fires a launch route through a default-configured
+    app sees the request answered — never a real spawn. It is the only
+    thing a `create_app` under test is ever wired with unless the test says
+    otherwise: the app factory refuses to build without an explicit
+    `launch_fn`, and every call site in the suite passes this (or its own
+    steering double) — there is no per-test fixture to remember, which is
+    the point. It records nothing: a call log that grew forever and was
+    read nowhere only pretended a test could assert on it."""
     from bridge import launcher
 
-    fake_launch_fn.calls.append((spec, handoff_id))
     return launcher.LaunchResult(launch_id="fake-launch", outcome="started")
-
-
-fake_launch_fn.calls = []
 
 
 @pytest.fixture(autouse=True)
@@ -261,10 +258,20 @@ def never_spawn_a_real_session(monkeypatch):
     defaults to `subprocess.run`, which shells out to `/usr/bin/osascript`
     (terminal mode) or to the real `claude` binary (background mode —
     `fake_claude` tests pass no `run=` at all, relying on the fake binary
-    on PATH). That second seam is load-bearing and stays open: the
-    refusal keys on `run` being omitted/None AND the resolved `claude`
-    not lying under a tmp dir, which is exactly the shape the
-    `fake_claude` fixture produces. An explicit `run=` double
+    on PATH).
+
+    The refusal keys on `run` being omitted/None AND (mode is terminal OR
+    the resolved `claude` does not lie under a tmp dir). Terminal mode is
+    refused unconditionally when `run` is omitted, tmp-claude or not:
+    terminal mode spawns the absolute `/usr/bin/osascript`, which ignores
+    this process's PATH entirely — the fake `claude` is only embedded in
+    the AppleScript string and resolves in Terminal's own shell, not the
+    test's — so a tmp `which("claude")` proves nothing there and the
+    uninjected form would open a real Terminal window running a real
+    session. The tmp-claude seam is only meaningful for the modes that
+    spawn the resolved binary directly (background) or spawn nothing at
+    all (exec), and it stays open for those: that is exactly the shape
+    the `fake_claude` fixture produces. An explicit `run=` double
     (`recorder(...)` in test_launcher.py) never reaches the check.
 
     The refusal is `RealSessionSpawned`, a `BaseException`, because
@@ -278,6 +285,13 @@ def never_spawn_a_real_session(monkeypatch):
 
     def guarded_launch(*args, **kwargs):
         if kwargs.get("run") is None:
+            # `launch(store, cfg, spec, ...)` — spec is positional slot 2,
+            # or the `spec=` kwarg. No spec at all means the real call
+            # would fail on its own signature before spawning, but this
+            # guard fails closed anyway: `LaunchSpec.mode` defaults to
+            # "terminal", so an unidentifiable mode is treated as terminal.
+            spec = kwargs.get("spec", args[2] if len(args) > 2 else None)
+            mode = getattr(spec, "mode", "terminal")
             which = kwargs.get("which") or launcher.shutil.which
             try:
                 resolved = which("claude")
@@ -289,13 +303,15 @@ def never_spawn_a_real_session(monkeypatch):
                     ("/private/var/folders/", "/tmp/", "/var/folders/")
                 )
             )
-            if not under_tmp:
+            if mode == "terminal" or not under_tmp:
                 raise RealSessionSpawned(
                     "launcher.launch() was called with no injected run= and "
-                    "no fake claude on PATH — the real subprocess.run would "
-                    "shell out to /usr/bin/osascript or the real claude. "
-                    "Pass run=<recording double>, or use test_launcher's "
-                    "fake-claude-on-PATH fixture."
+                    f"mode={mode!r} — the real subprocess.run would shell "
+                    "out to /usr/bin/osascript (terminal) or to the resolved "
+                    "claude. Pass run=<recording double>; the "
+                    "fake-claude-on-PATH seam covers background/exec only, "
+                    "since terminal mode spawns the absolute osascript and "
+                    "resolves claude in Terminal's shell, not this PATH."
                 )
         return real_launch(*args, **kwargs)
 

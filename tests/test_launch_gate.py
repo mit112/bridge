@@ -97,6 +97,90 @@ def test_the_terminal_launcher_without_an_injected_runner_is_refused(tmp_path):
         store.close()
 
 
+def test_terminal_mode_with_a_tmp_claude_and_no_runner_is_still_refused(
+    tmp_path, monkeypatch
+):
+    """Reviewer-verified hole: terminal mode + fake `claude` on PATH + no
+    `run=` reached the real `/usr/bin/osascript`. Terminal mode spawns the
+    absolute osascript path, which ignores this process's PATH — the tmp
+    `claude` the guard used to accept is only embedded in the AppleScript
+    string and resolves in Terminal's shell, so under-tmp proved nothing
+    and the uninjected form would open a real window with a real session.
+
+    The spawn sink is patched to a recorder so this test is safe to run
+    against the pre-fix predicate as well: there the recorder sees the
+    osascript attempt and the assertion below fails, instead of a real
+    Terminal window opening. With the fix the tripwire raises before any
+    spawn, so the recorder must stay untouched."""
+    store, cfg = _store_cfg(tmp_path)
+    spawned = []
+
+    def fake_subprocess_run(argv, **kwargs):
+        spawned.append(list(argv))
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    # The sink `launch` falls back to when no `run=` is injected. Patching
+    # it (rather than `launcher.launch`'s own `run` parameter) is what keeps
+    # the red run safe: the pre-fix code path executes exactly as production
+    # would, only the process it would exec is now a recorder.
+    monkeypatch.setattr(launcher.subprocess, "run", fake_subprocess_run)
+    tmp_claude = str(tmp_path / "fakebin" / "claude")
+    try:
+        with pytest.raises(RealSessionSpawned):
+            launcher.launch(
+                store, cfg,
+                LaunchSpec(project_path=str(tmp_path), prompt="go",
+                           mode="terminal"),
+                which=lambda _n: tmp_claude,
+            )
+    finally:
+        store.close()
+    assert spawned == [], (
+        "terminal mode with no injected run= reached the spawn sink "
+        f"({spawned}); a tmp claude must not license the absolute "
+        "/usr/bin/osascript spawn"
+    )
+
+
+def test_background_mode_with_a_tmp_claude_and_no_runner_is_allowed(
+    tmp_path, monkeypatch
+):
+    """The negative control for the clause above: background mode spawns the
+    RESOLVED binary directly, so fake-claude-on-PATH is a real seam there
+    (the `fake_claude` fixture's load-bearing shape). The tripwire must let
+    it through — a guard that refused its own seam would be refused in turn
+    by every fake-claude launcher test.
+
+    The sink is patched to a recorder for the same reason as above: prove
+    the launch reached the spawn (background argv, not osascript) without
+    ever executing a real binary."""
+    store, cfg = _store_cfg(tmp_path)
+    spawned = []
+
+    def fake_subprocess_run(argv, **kwargs):
+        spawned.append(list(argv))
+        return subprocess.CompletedProcess(
+            argv, 0, stdout="backgrounded · deadbeef\n", stderr=""
+        )
+
+    monkeypatch.setattr(launcher.subprocess, "run", fake_subprocess_run)
+    tmp_claude = str(tmp_path / "fakebin" / "claude")
+    try:
+        result = launcher.launch(
+            store, cfg,
+            LaunchSpec(project_path=str(tmp_path), prompt="go",
+                       mode="background"),
+            which=lambda _n: tmp_claude,
+        )
+    finally:
+        store.close()
+    assert result.outcome == "started", result.error
+    assert spawned and spawned[0][0] == tmp_claude and "--bg" in spawned[0], (
+        "background mode with a tmp claude should have spawned the resolved "
+        f"fake binary, saw {spawned}"
+    )
+
+
 def test_an_injected_runner_still_reaches_the_real_launcher(tmp_path):
     """The control: the documented seam stays open. A test that substitutes
     `run=` records the osascript argv instead of executing it, so the
@@ -189,6 +273,21 @@ def test_write_rejected_writes_under_a_tmp_spool_dir(tmp_path):
     out = spool.write_rejected(h, tmp_path / "spool")
     assert out == tmp_path / "spool" / "rejected" / "h-rejected.json"
     assert out.exists()
+
+
+def test_the_spool_helpers_are_refused_at_the_real_bridge_dir(tmp_path):
+    """`fsync_dir`/`check_record_id` were membership-only in GUARDED_WRITERS
+    (named, never exercised): the completeness tests above would pass even
+    if the wrapped guard stopped firing for them. Behavioural half, in the
+    same shape as the `write_rejected` pair below — refusal at the real
+    dir, ordinary work under tmp."""
+    with pytest.raises(RealBridgeDirTouched):
+        spool.fsync_dir(REAL_BRIDGE_DIR)
+    with pytest.raises(RealBridgeDirTouched):
+        spool.check_record_id(str(REAL_BRIDGE_DIR))
+
+    spool.fsync_dir(tmp_path)  # a real fsync of a tmp dir: harmless, proves no blanket ban
+    spool.check_record_id("abc-123")  # an ordinary stem passes untouched
 
 
 def test_scheduled_run_journal_is_refused_at_the_real_spool_dir(tmp_path):
