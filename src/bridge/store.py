@@ -178,6 +178,13 @@ SCHEMA = [
         duration_ms INTEGER
     )
     """,
+    # Composite in the exact order `latest_index_run` sorts, so SQLite walks
+    # the index backwards and stops at the first row instead of scanning the
+    # whole table into a temp B-tree. `ORDER BY id DESC` alone would be
+    # cheaper still but diverges the moment `ran_at` is ever non-monotonic
+    # (a clock step, a hand-seeded row): the composite preserves semantics.
+    "CREATE INDEX IF NOT EXISTS idx_index_runs_ran "
+    "ON index_runs(ran_at DESC, id DESC)",
     """
     CREATE TABLE IF NOT EXISTS git_cache (
         project_id INTEGER PRIMARY KEY REFERENCES projects(id),
@@ -262,6 +269,20 @@ COLUMN_MIGRATIONS: dict[str, dict[str, str]] = {
 # uptime model, where startup is the only housekeeping event there is.
 SCHEDULED_RUN_RETENTION_DAYS = 30
 
+# How many `index_runs` rows are kept. The only reader anywhere is
+# `latest_index_run` (diagnostics freshness, the dashboard, refresh and the
+# shell freshness all read the newest row and nothing else), so older runs
+# are pure ballast: ~5,760 per uptime-day at the 15s reindex cadence, and the
+# unindexed read degraded linearly with the pile -- 0.71ms at 10k rows to a
+# measured 165ms at 2.1M on the machine this was written on. The cap bounds
+# the pile an existing install carries (the prune inside `record_index_run`
+# reaps the excess on the first record after upgrade) and keeps the index
+# walk near the front of the table. 10,000 is ~1.7 days of history at the
+# current cadence -- far more than any reader needs, far less than a pile
+# that takes seconds to walk. A class attribute so tests can set a small cap
+# per instance instead of inserting ten thousand rows.
+INDEX_RUN_CAP = 10_000
+
 # How much a session has to have cost before it counts as having DONE WORK in
 # a project, for the purposes of overtaking a queued handoff (`queued_handoffs`
 # below). Measured against the real corpus on this machine (9,258 sessions):
@@ -303,6 +324,10 @@ def now_epoch() -> int:
 
 
 class Store:
+    # See INDEX_RUN_CAP: a cap, not a retention window, because nothing reads
+    # history back -- the newest row is the entire contract.
+    index_run_cap: int = INDEX_RUN_CAP
+
     def __init__(self, db_path: Path):
         db_path = Path(db_path)
         db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1167,13 +1192,26 @@ class Store:
 
     def record_index_run(self, stats: dict, ran_at: int, duration_ms: int) -> None:
         with self._lock:
-            self.conn.execute(
-                "INSERT INTO index_runs (ran_at, files_seen, files_scanned, "
-                "lines_parsed, parse_errors, sessions_upserted, duration_ms) "
-                "VALUES (?,?,?,?,?,?,?)",
-                (ran_at, *(int(stats.get(f) or 0) for f in self._RUN_FIELDS),
-                 duration_ms),
-            )
+            with self.transaction():
+                self.conn.execute(
+                    "INSERT INTO index_runs (ran_at, files_seen, files_scanned, "
+                    "lines_parsed, parse_errors, sessions_upserted, duration_ms) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (ran_at, *(int(stats.get(f) or 0) for f in self._RUN_FIELDS),
+                     duration_ms),
+                )
+                # Bound the table (see INDEX_RUN_CAP) in the same transaction,
+                # so the insert and its prune commit or roll back together --
+                # a crash between them can only leave one extra row, never a
+                # hole. The subquery walks idx_index_runs_ran backwards, so
+                # naming the keepers is an index walk of cap rows, and the
+                # DELETE is a no-op while under the cap.
+                self.conn.execute(
+                    "DELETE FROM index_runs WHERE id NOT IN "
+                    "(SELECT id FROM index_runs "
+                    "ORDER BY ran_at DESC, id DESC LIMIT ?)",
+                    (self.index_run_cap,)
+                )
 
     def latest_index_run(self):
         with self._lock:

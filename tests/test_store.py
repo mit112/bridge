@@ -1400,6 +1400,91 @@ def test_token_series_returns_one_bucket_per_day_oldest_first(store):
     assert series[0] == 0      # no activity that day, present as a zero
 
 
+# --- index_runs: the newest-row read and the cap that bounds the table ---
+#
+# `latest_index_run` used to scan the whole table into a temp B-tree on every
+# call (diagnostics, dashboard, refresh, shell freshness all read it), and
+# `record_index_run` appended forever, so the read degraded linearly with
+# uptime and never self-healed. The composite index makes the read a walk to
+# the first index entry; the cap keeps the pile -- and the walk -- bounded.
+
+
+def _seed_index_runs(store, n, ran_at0=1_700_000_000):
+    """Bulk-seed raw runs, bypassing `record_index_run`'s prune on purpose:
+    this is the pile an existing install carries before the cap exists."""
+    with store.transaction():
+        store.conn.executemany(
+            "INSERT INTO index_runs (ran_at, files_seen, files_scanned, "
+            "lines_parsed, parse_errors, sessions_upserted, duration_ms) "
+            "VALUES (?,?,?,?,?,?,?)",
+            [(ran_at0 + i, 10, 5, 100, 0, 3, 42) for i in range(n)],
+        )
+
+
+def _index_run_count(store):
+    return store.conn.execute("SELECT COUNT(*) FROM index_runs").fetchone()[0]
+
+
+def _latest_plan(store):
+    return " ".join(
+        r["detail"] for r in store.conn.execute(
+            "EXPLAIN QUERY PLAN SELECT * FROM index_runs "
+            "ORDER BY ran_at DESC, id DESC LIMIT 1"))
+
+
+def test_latest_index_run_uses_the_composite_index_not_a_scan(store):
+    """The plan is the contract: without idx_index_runs_ran the read is a
+    full SCAN plus a temp B-tree sort under the global Store lock, measured
+    at 16ms on 200k rows here and 165ms at 2.1M rows on the dev machine."""
+    _seed_index_runs(store, 300)
+    plan = _latest_plan(store)
+    # SQLite words a backward index walk "SCAN ... USING INDEX ..."; the two
+    # tells of the old plan are the missing index and the temp B-tree sort.
+    assert "USING INDEX idx_index_runs_ran" in plan, plan
+    assert "USE TEMP B-TREE FOR ORDER BY" not in plan, plan
+
+
+def test_record_index_run_prunes_to_the_cap(store):
+    """One record after a pile exists brings the table back to the cap --
+    which is also how an existing install heals on upgrade, with no startup
+    housekeeping event to depend on."""
+    store.index_run_cap = 100
+    _seed_index_runs(store, 250)
+    assert _index_run_count(store) == 250  # the raw seed really exceeded the cap
+
+    store.record_index_run({}, ran_at=1_700_000_999, duration_ms=1)
+
+    assert _index_run_count(store) == 100
+    latest = store.latest_index_run()
+    assert latest["ran_at"] == 1_700_000_999
+
+
+def test_the_cap_keeps_the_newest_rows_not_the_oldest(store):
+    """`ORDER BY ran_at DESC, id DESC` in the keep-list is what makes this a
+    newest-N cap; an ASC slip would keep the first N and diagnostics would
+    report a fossil as the latest run forever."""
+    store.index_run_cap = 50
+    _seed_index_runs(store, 120)
+    store.record_index_run({"parse_errors": 7}, ran_at=1_700_000_999,
+                           duration_ms=1)
+
+    kept = [r["ran_at"] for r in store.conn.execute(
+        "SELECT ran_at FROM index_runs ORDER BY ran_at ASC")]
+    assert kept[0] == 1_700_000_000 + 71  # 120 seeded + 1 recorded - 50 kept
+    assert kept[-1] == 1_700_000_999
+    assert store.latest_index_run()["parse_errors"] == 7
+
+
+def test_latest_index_run_breaks_ran_at_ties_by_id(store):
+    """Two runs in the same second: the later insert wins. This is the
+    semantics the composite index preserves -- `ORDER BY id DESC` alone
+    would agree here but diverge if `ran_at` ever went non-monotonic, which
+    is why the index is on (ran_at, id) and not on id."""
+    store.record_index_run({"parse_errors": 1}, ran_at=500, duration_ms=1)
+    store.record_index_run({"parse_errors": 2}, ran_at=500, duration_ms=1)
+    assert store.latest_index_run()["parse_errors"] == 2
+
+
 def test_token_series_pads_a_project_with_no_activity_at_all(store):
     pid = store.upsert_project("/p/quiet", "quiet")
     assert store.token_series(pid, days=7, now=SERIES_NOW) == [0] * 7
