@@ -591,14 +591,15 @@ def test_post_to_an_archived_project_restores_it(handoff_app):
 
 
 def test_posting_a_handoff_id_that_carries_path_meaning_is_refused(handoff_app):
-    """The id becomes the journal file's stem, so `..` in it would aim an
-    accepted handoff outside the spool.
+    """Refused at the edge, so nothing is stored at all.
 
-    `spool` refuses it too, but that alone is not enough: `post_handoff`
-    deliberately swallows a journal failure so a write error cannot cost the
-    user their prompt, so the request would still 201 with `journaled: false`
-    and leave a handoff in the database that no journal can rebuild. Rejecting
-    at the edge is what makes it a 422 with nothing stored at all."""
+    The id becomes the journal file's stem, so `..` in it would aim an
+    accepted handoff outside the spool. `spool` refuses it too, but that alone
+    is not enough: `post_handoff` swallows a journal failure by design, so
+    the request would still 201 with `journaled: false` and leave a row in
+    the database that no journal can rebuild -- reachable, and deletable
+    only by hand. Rejecting at the edge keeps the failure where nothing was
+    accepted at all, a 422 with nothing stored."""
     c, store, cfg = handoff_app
 
     r = c.post("/api/handoff", json=body("../../pwn"))
@@ -3591,6 +3592,40 @@ def test_editing_a_schedule_rejournals_the_new_prompt(client, tmp_path):
 
     record = tmp_path / "spool" / "schedules" / f"{sid}.json"
     assert json.loads(record.read_text())["prompt"] == "edited"
+
+
+def test_a_journal_failure_does_not_cost_the_user_the_handoff(handoff_app, monkeypatch):
+    """201 with `journaled: false` and the row ingested -- matching
+    `POST /api/schedule`.
+
+    The contract is deliberate in both places: a filesystem problem must
+    never cost the user the prompt they just authored, so the failure is
+    reported rather than raised. What makes it safe is the surfacing, not
+    the swallowing: the flag reaches the caller (the CLI prints its loud
+    warning; `schedule.js` announces) and the server logs the exception, so
+    nobody mistakes the row for a rebuildable one. The row existing without
+    its journal record -- and so being unrecoverable after a database loss
+    -- is the accepted cost of never losing a live capture.
+    """
+    from bridge import spool as spool_module
+
+    c, store, cfg = handoff_app
+
+    def boom(*a, **kw):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(spool_module, "journal", boom)
+
+    r = c.post("/api/handoff", json=body("unjournalled"))
+
+    assert r.status_code == 201
+    assert r.json()["journaled"] is False
+    assert r.json()["id"] == "unjournalled"
+    # Ingested despite the failed journal -- the prompt is not lost -- but
+    # no record reached `drained/`, so a rebuild cannot restore it. Both
+    # halves are the contract, not just the first.
+    assert store.get_handoff("unjournalled") is not None
+    assert not (cfg.spool_dir / "drained" / "unjournalled.json").exists()
 
 
 def test_a_journal_failure_does_not_cost_the_user_the_schedule(client, monkeypatch):
