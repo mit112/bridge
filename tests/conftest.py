@@ -107,6 +107,47 @@ def home_is_a_tmp_dir(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def testclient_is_authenticated(monkeypatch):
+    """Give every `TestClient` a valid session by driving the REAL bootstrap
+    exchange once, centrally -- the loopback fixture's precedent.
+
+    `create_app`'s seam defaults to the token file, so an unauthenticated
+    client now 401s everywhere. Rather than threading a credential through
+    ~40 call sites (or worse, injecting a bypass seam production doesn't
+    have), this fixture wraps `TestClient.__init__` to perform the fragment
+    exchange against the just-built app and carry the cookie the exchange
+    mints -- the same path a user's browser takes. A test that wants the
+    unauthenticated gate itself clears the jar after construction (see
+    `_cold_client` in `tests/test_auth.py`): ONE authentication mechanism,
+    audited once, with the cold case declared where it is owned.
+    """
+
+    from fastapi.testclient import TestClient
+
+    original = TestClient.__init__
+
+    def authenticated_by_default(self, app, *args, **kwargs):
+        kwargs.setdefault("base_url", "http://127.0.0.1")
+        original(self, app, *args, **kwargs)
+        try:
+            from bridge import auth as _auth
+
+            token = _auth.read_or_create_token()
+            # Fragment flow (B2): bare GET, then POST the token in the body.
+            # The signed-credential fallback via `?token=` is deleted.
+            self.get("/bootstrap", follow_redirects=False)
+            self.post("/bootstrap", data={"token": token},
+                      follow_redirects=False)
+        except Exception:  # noqa: BLE001 - a failed exchange must not break
+            # app construction for tests that never hit a route; the route
+            # tests themselves will fail loudly on the 401 if this broke.
+            pass
+
+    monkeypatch.setattr(TestClient, "__init__", authenticated_by_default)
+    return
+
+
+@pytest.fixture(autouse=True)
 def testclient_addresses_the_panel_over_loopback(monkeypatch):
     """Give every `TestClient` a loopback `base_url` instead of `testserver`.
 

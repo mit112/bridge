@@ -272,12 +272,15 @@ setup files you approve when prompted: `~/.claude/commands/handoff.md` (the
 slash command) and `~/Library/LaunchAgents/` (the LaunchAgent). Both are removed
 by `bridge setup --uninstall`.
 
-Bridge binds to `127.0.0.1` and has **no authentication** — it is a local tool
-for a local machine. Anything running as you on this machine can drive it,
-including starting a Claude Code session. Requests are refused unless the `Host`
-header is a loopback literal, which is what stops a hostile web page from
-reaching the panel through a rebound DNS name. Don't expose the port to a
-network or put it behind a reverse proxy.
+Bridge binds to `127.0.0.1` and requires **loopback token authentication**
+(`~/.bridge/auth-token`, 0600; `bridge auth-url` prints the one-time sign-in
+URL the first time you open the panel). Anything running as you on this machine
+can read that file and drive the panel, including starting a Claude Code
+session — the token stops other users, sandboxed apps, and port-squatters, not
+same-user processes. Requests are refused unless the `Host` header is a
+loopback literal, which is what stops a hostile web page from reaching the
+panel through a rebound DNS name. Don't expose the port to a network or put it
+behind a reverse proxy.
 
 ### Live session status (optional)
 

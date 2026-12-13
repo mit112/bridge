@@ -17,7 +17,7 @@ import urllib.request
 from dataclasses import asdict
 from pathlib import Path
 
-from bridge import configure_logging, schedspool, spool
+from bridge import auth as auth_token_mod, configure_logging, schedspool, spool
 from bridge.config import load
 from bridge.indexer import indexed_dirs, reindex
 from bridge.notify import ChangeNotifier
@@ -38,6 +38,53 @@ SERVER_INDEX_TIMEOUT = 300.0
 PANEL_PROBE_TIMEOUT = 5.0
 
 
+# Sentinel for "nothing is listening" (connection refused): the one outcome
+# that proves no panel holds the port, so `bridge index` may open its own
+# database. Distinct from unverified (something answered but did not prove
+# possession) which must fail closed as a second writer would corrupt.
+_NO_PANEL = object()
+
+
+def _verified_panel_headers(cfg) -> dict | str | object:
+    """Bearer headers AFTER the verify-then-send probe.
+
+    Shared by both inventoried probes (`_defer_index_to_server`'s refresh
+    and `_panel_answers`): sending the long-lived bearer to an unverified
+    listener would hand it to a squatter. `cli._verify_panel` is the funnel
+    -- imported lazily, as this module already imports `cli.main` lazily, so
+    the serve path pays no import cost for it. Returns:
+      * a headers dict -- verified panel, send the bearer;
+      * `_NO_PANEL` -- connection refused, nothing listening (the ONLY
+        outcome that lets `bridge index` open its own database);
+      * None -- unverified (something answered without proving possession,
+        or no token file exists to verify against): fail closed unchanged.
+    """
+    from bridge.cli import UnverifiedPanel, _verify_panel
+
+    token = auth_token_mod.read_token()
+    if not token:
+        # No file: a panel that had ever run would have created it. Still
+        # probe (with an empty expectation) purely to distinguish refused
+        # (nothing listening -- `_NO_PANEL`) from answered (something is
+        # there but unverifiable -- None, fail closed). The empty token can
+        # never verify, so this branch can only ever return those two.
+        token = ""
+    try:
+        _verify_panel(f"http://127.0.0.1:{cfg.port}", token, PANEL_PROBE_TIMEOUT)
+    except UnverifiedPanel as exc:
+        # isinstance, not message-matching: `_verify_panel` chains the
+        # URLError reason as `__cause__`, and ConnectionRefusedError is the
+        # one outcome proving nothing is listening.
+        if isinstance(exc.__cause__, ConnectionRefusedError):
+            return _NO_PANEL
+        return None
+    except Exception:  # noqa: BLE001 - any other probe failure is unverified
+        return None
+    if not token:
+        return None
+    return {"Authorization": f"Bearer {token}"}
+
+
 def _defer_index_to_server(cfg) -> dict | None:
     """Ask a running panel to reindex; None when there is no panel to ask.
 
@@ -53,7 +100,17 @@ def _defer_index_to_server(cfg) -> dict | None:
     second writer this exists to prevent. Those fail closed.
     """
     url = f"http://127.0.0.1:{cfg.port}/api/refresh"
-    req = urllib.request.Request(url, data=b"", method="POST")
+    # Verify-then-send (see `_verified_panel_headers`): without the probe the
+    # bearer would go to any listener on the port, squatter included.
+    headers = _verified_panel_headers(cfg)
+    if headers is _NO_PANEL:
+        return None  # nothing listening: caller opens its own database
+    if headers is None:
+        print(f"bridge index: the panel on port {cfg.port} could not be "
+              "verified; not opening the database as a second writer",
+              file=sys.stderr)
+        return {}
+    req = urllib.request.Request(url, data=b"", method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=SERVER_INDEX_TIMEOUT) as resp:
             raw = resp.read()
@@ -94,7 +151,16 @@ def _panel_answers(cfg) -> bool | None:
     to delegate to and can only refuse.
     """
     url = f"http://127.0.0.1:{cfg.port}/"
-    req = urllib.request.Request(url, method="GET")
+    # Verify-then-send, same funnel as `_defer_index_to_server`. A failed
+    # verification reports None (unknown, fail-closed) rather than sending
+    # the bearer to an unverified listener; the HTTPError-as-up rule below
+    # is unchanged for the verified case. Connection-refused stays False.
+    headers = _verified_panel_headers(cfg)
+    if headers is _NO_PANEL:
+        return False
+    if headers is None:
+        return None
+    req = urllib.request.Request(url, method="GET", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=PANEL_PROBE_TIMEOUT) as resp:
             resp.read(1)

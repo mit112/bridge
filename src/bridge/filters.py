@@ -99,4 +99,8 @@ def register_template_filters(env) -> None:
     env.globals["shell_freshness"] = lambda: {
         "server": "available", "index_at": None, "index_age_seconds": None,
     }
+    # No `update_token` global any more: the auth packet deleted the meta
+    # tag it fed (serving a bearer from a page proves nothing). Kept as ""
+    # so a bare-env render of an older template cannot NameError -- and so
+    # the deletion is visible here rather than silently absent.
     env.globals["update_token"] = lambda: ""

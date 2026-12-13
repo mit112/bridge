@@ -21,12 +21,12 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from fastapi.templating import Jinja2Templates
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from bridge import agents, hooks, setup, spool, update
+from bridge import agents, auth, hooks, setup, spool, update
 from bridge.cards import (
     FIVE_HOURS,
     GitProbeCache,
@@ -63,6 +63,54 @@ HERE = Path(__file__).parent
 
 log = logging.getLogger(__name__)
 
+# Standalone auth pages: inline-styled, no base.html (no update-token meta,
+# no SSE), because a credential exchange must not ship shell chrome that
+# talks to the panel before it is authenticated. The sign-in page never
+# prints the token -- it names the recovery command instead.
+_SIGNIN_BODY = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Bridge — sign in</title>
+<style>body{font-family:system-ui,sans-serif;margin:4rem auto;max-width:34rem;padding:0 1rem;color:#1b1714;background:#f5efe3}code{background:#fff;border:1px solid #d8cfc0;border-radius:4px;padding:.1em .35em}</style>
+</head><body>
+<h1>Bridge needs authentication</h1>
+<p>Run <code>bridge auth-url</code> in a terminal on this machine, then open
+the URL it prints. It carries a one-time sign-in for this browser; after
+that this page is never shown again until the cookie expires.</p>
+</body></html>
+"""
+
+# The fragment script below is the whole exchange: the token arrives in the
+# URL fragment (never sent over the wire, never in a query string uvicorn
+# would log), the script POSTs it in the form BODY, and the POST handler
+# swaps it for the cookie. The hidden `exchange` field is kept empty here --
+# it exists for scripted clients presenting a signed credential instead. A
+# browser with JS disabled gets the explanation, not a dead form.
+_BOOTSTRAP_BODY = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Bridge — signing in</title>
+<style>body{font-family:system-ui,sans-serif;margin:4rem auto;max-width:34rem;padding:0 1rem;color:#1b1714;background:#f5efe3}code{background:#fff;border:1px solid #d8cfc0;border-radius:4px;padding:.1em .35em}</style>
+</head><body>
+<h1>Signing you in…</h1>
+<p id="status">Exchanging your one-time sign-in for a session cookie.</p>
+<form id="exchange" method="post" action="/bootstrap" hidden>
+<input type="hidden" name="exchange" value="">
+<input type="hidden" name="token" value="">
+</form>
+<script>
+(function () {
+  // The fragment token (POSTed in the body, never logged) is the
+  // presentation; the empty exchange field is the scripted-client fallback.
+  var frag = (window.location.hash || "").replace(/^#/, "");
+  if (frag) document.querySelector('input[name="token"]').value = frag;
+  document.getElementById("exchange").submit();
+})();
+</script>
+<noscript><p>JavaScript is required for the sign-in exchange. Re-run
+<code>bridge auth-url</code> and open its URL in a browser with JavaScript
+enabled.</p></noscript>
+</body></html>
+"""
+
 # An idle SSE connection is an awaited future on the event loop, not a pinned
 # threadpool worker, so the cap is no longer rationed against anyio's ~40
 # shared thread tokens. What it still bounds is per-connection memory and the
@@ -75,8 +123,94 @@ def create_app(
     refresh_coordinator: RefreshCoordinator | None = None,
     notifier: ChangeNotifier | None = None,
     update_checker: update.UpdateChecker | None = None,
+    auth_token: str | None = None,
 ) -> FastAPI:
     app = FastAPI(title="Bridge")
+
+    # Auth seam, defaulted exactly like `update_checker` below: production
+    # reads the token FILE (`bridge.auth`), so a fresh install refuses with
+    # zero configuration, while a test can pin a known value. Never a
+    # per-process random -- the cookie is an HMAC of the file token, so it
+    # survives restarts and self-update reinstalls alike.
+    app.state.auth_token = (
+        auth_token if auth_token is not None else auth.read_or_create_token()
+    )
+    app.state.exchange_set = auth.ExchangeSet()
+
+    # --- loopback token auth (layer 2, inside layer 1) ----------------------
+    #
+    # Declared FIRST so it runs LAST (innermost): the Host pin and Origin
+    # checks above stay outermost and their refusals keep the nosniff/fragment
+    # headers rather than becoming a login page. Binding 127.0.0.1 plus those
+    # two checks stops a browser page from another origin, but not another OS
+    # user on this Mac, a sandboxed app with egress, or a port-squatter
+    # impersonating the panel -- a token file only the owner can read (0600,
+    # `bridge.auth`) closes that. The panel remains the authority on
+    # `permission_mode: bypassPermissions` launches, so this gate is load-
+    # bearing, not decoration.
+    #
+    # Exemptions are exactly two, listed inline so the residual risk is
+    # auditable in one place:
+    #   * `/bootstrap` (GET + POST) -- the exchange endpoint itself; without
+    #     it there is no way to present the token at all.
+    #   * `/api/auth-probe` -- the verify-then-send proof itself: it reveals
+    #     only an HMAC of the caller's fresh nonce, which proves possession
+    #     of the file token without disclosing it. Gating it would be
+    #     circular (the client has sent nothing yet).
+    #   * `/api/hooks` -- Claude Code's http-hook dispatcher CAN send a
+    #     header (HttpHookSchema `headers`), but the handler contract is
+    #     "always answer 200" (`hooks.HookState.record`): a 401 here would
+    #     silently drop events, and needs_input has NO other source, so a
+    #     missed settings migration would break the waiting-on-human signal
+    #     permanently and invisibly. Exemption residual risk is a forged
+    #     10-minute in-memory overlay that nothing persists or launches from
+    #     and the liveness sensor reconciles away -- strictly smaller.
+    # Everything else is gated, including `/static`: an unauthenticated
+    # asset fetch proves nothing and costs nothing to refuse.
+    _AUTH_EXEMPT = frozenset({"/bootstrap", "/api/hooks", "/api/auth-probe"})
+
+    def _authenticated(request: Request) -> bool:
+        """Cookie OR bearer, constant-time, against the FILE token.
+
+        On `/api/update` the Authorization bearer is the UPDATE token (a
+        different secret, owned by the route's own leg below); the gate
+        dual-accepts either token there so both clients pass the gate and
+        the route decides -- the two secrets are never conflated into one.
+        """
+        token = request.app.state.auth_token
+        # No caller-side emptiness pre-guards: `cookie_valid`/`token_valid`
+        # are the single fail-closed point (None/"" -> False inside), so
+        # their empty legs stay reachable -- and falsifiable -- from here.
+        # `request.cookies.get` returns str|None and headers str, exactly
+        # the functions' `str | None` contract, so no type guard is needed.
+        cookie = request.cookies.get(auth.COOKIE_NAME)
+        if auth.cookie_valid(cookie, token):
+            return True
+        header = request.headers.get("authorization", "")
+        presented = header[7:] if header.lower().startswith("bearer ") else ""
+        if auth.token_valid(presented, token):
+            return True
+        # `/api/update` is decided by the route's own leg (which answers the
+        # documented 403 for a bad/missing UPDATE bearer): the gate admits
+        # the attempt so that leg -- not the gate's 401 -- is what refuses.
+        # The route then applies its dual rule (update bearer OR session
+        # cookie; auth bearer alone never suffices).
+        if request.url.path == "/api/update":
+            return True
+        return False
+
+    @app.middleware("http")
+    async def _require_auth(request: Request, call_next):
+        if request.url.path in _AUTH_EXEMPT or _authenticated(request):
+            return await call_next(request)
+        # An HTML navigation gets the sign-in page (never the token);
+        # anything under /api/ and the SSE stream gets JSON 401 -- SSE
+        # carries the cookie automatically, which is exactly why the
+        # cookie form exists beside the header form.
+        if request.url.path.startswith("/api/") or request.url.path == "/events":
+            return JSONResponse({"detail": "authentication required"},
+                                status_code=401)
+        return HTMLResponse(_SIGNIN_BODY, status_code=401)
 
     @app.middleware("http")
     async def _fragment_never_cacheable(request: Request, call_next):
@@ -201,7 +335,12 @@ def create_app(
         }
 
     templates.env.globals["shell_freshness"] = _shell_freshness
-    templates.env.globals["update_token"] = update.read_or_create_token
+    # No `update_token` global: the auth packet deleted the scrapable meta
+    # tag, because serving a bearer from a page proves nothing (anyone who
+    # can load the page can read it). The update button rides the session
+    # cookie; the endpoint's own leg still accepts the update token itself
+    # for the CLI path. `filters.register_template_filters` stubs the global
+    # to "" for bare-env renders.
 
     @app.exception_handler(StarletteHTTPException)
     async def _not_found(request: Request, exc: StarletteHTTPException):
@@ -246,6 +385,109 @@ def create_app(
     # fails is noise in somebody's unrelated session, and one that hangs stalls
     # a turn -- which is why the settings entries carry an explicit `timeout`
     # and why nothing below can raise.
+
+    # --- auth bootstrap -------------------------------------------------------
+    #
+    # `bridge auth-url` prints a URL carrying the token in its FRAGMENT --
+    # browsers never send fragments to the server, so the token cannot land
+    # in access logs or Referer headers. There is deliberately NO `?token=`
+    # query presentation (B2): uvicorn logs the full query string to
+    # serve.log, which would persist the token in a world-readable log the
+    # moment anyone bootstrapped. The inline script below reads the fragment
+    # and POSTs it in the BODY (never logged) -- or, for scripted clients, a
+    # signed, short-lived, single-use exchange credential minted server-side
+    # -- either way the POST below is the only decision point. This page is
+    # STANDALONE (no base.html): no update-token meta, no SSE wiring, no
+    # always-connecting shell chrome alongside a credential exchange.
+
+    @app.get("/bootstrap")
+    def bootstrap_page(request: Request):
+        # Served UNCONDITIONALLY (it prints no secret): a fragment token
+        # never reaches the server on GET -- that is the point of the
+        # fragment -- so the page must render for the script to run at all.
+        # Canonicalisation onto 127.0.0.1 still applies: the panel accepts
+        # localhost/[::1] too, but a cookie minted for one host does not ride
+        # to another, so a non-127.0.0.1 host redirects to the canonical one
+        # (the script re-reads `location.hash` after landing).
+        host = request.headers.get("host", "")
+        hostname = _hostname(host)
+        port = host.rpartition(":")[2] if ":" in host else ""
+        if hostname != "127.0.0.1":
+            target_port = f":{port}" if port else ""
+            return RedirectResponse(
+                f"http://127.0.0.1{target_port}/bootstrap", status_code=303)
+        return HTMLResponse(_BOOTSTRAP_BODY)
+
+    @app.post("/bootstrap")
+    async def bootstrap_exchange(request: Request):
+        # Parsed by hand rather than `request.form()`: the panel deliberately
+        # ships no `python-multipart`, and one field needs no parser library.
+        # Two presentations, one decision:
+        #   * `token=<fragment token>` -- the browser flow: the inline script
+        #     reads `location.hash` and POSTs it in the body. The body is
+        #     never written to the access log (uvicorn logs the URL line
+        #     only), which is the entire reason the token travels in a
+        #     fragment and then a body, never a query string.
+        #   * `exchange=<signed credential>` -- for scripted clients that
+        #     already hold a signed credential (single-use, 120s TTL; see
+        #     `auth.exchange_valid` / `ExchangeSet`).
+        from urllib.parse import parse_qs
+
+        raw = (await request.body()).decode("utf-8", "replace")
+        values = parse_qs(raw, keep_blank_values=True)
+        presented = (values.get("exchange") or [""])[0]
+        # A `token` field PRESENT (even empty -- the script always submits
+        # it) is a fragment presentation and goes through `token_valid`,
+        # whose empty leg is the fail-closed point. Only a POST with NO
+        # token field at all is the signed-credential presentation.
+        if "token" in values:
+            fragment_token = (values.get("token") or [""])[0]
+            if not auth.token_valid(fragment_token, request.app.state.auth_token):
+                log.warning("refused bootstrap exchange: bad fragment token")
+                return JSONResponse({"detail": "bad bootstrap token"},
+                                    status_code=403)
+        elif not auth.exchange_valid(presented, request.app.state.auth_token):
+            log.warning("refused bootstrap exchange: bad exchange credential")
+            return JSONResponse({"detail": "bad bootstrap exchange"},
+                                status_code=403)
+        elif not request.app.state.exchange_set.consume(presented):
+            log.warning("refused bootstrap exchange: credential already used")
+            return JSONResponse({"detail": "bootstrap exchange already used"},
+                                status_code=403)
+        response = RedirectResponse("/", status_code=303)
+        # Lax, not Strict: Strict would break click-through from mail/chat
+        # links (the residual is covered by the Origin check on writes, and
+        # the cookie is HttpOnly so script cannot read it either way). No
+        # Secure attribute: the panel is plain-http loopback, and a Secure
+        # cookie on an http URL would be dropped by some clients.
+        response.set_cookie(
+            auth.COOKIE_NAME, auth.cookie_value(request.app.state.auth_token),
+            path="/", httponly=True, samesite="lax",
+            max_age=auth.COOKIE_MAX_AGE_S,
+        )
+        return response
+
+    @app.post("/api/auth-probe")
+    async def auth_probe(request: Request):
+        """Proof of possession for verify-then-send clients.
+
+        The client sends a fresh random nonce (no secret); the panel answers
+        `HMAC-SHA256(token, nonce)` and the client constant-time-verifies it
+        BEFORE sending the long-lived bearer anywhere. A squatter on the
+        port who does not hold the token file cannot forge the answer, so
+        the bearer is never harvested by an impostor. The response never
+        contains the token -- the nonce is echoed only inside the HMAC.
+        Exempt from the gate (see `_AUTH_EXEMPT`): it IS the pre-credential
+        handshake.
+        """
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001 - a malformed probe is just refused
+            body = {}
+        nonce = body.get("nonce") if isinstance(body, dict) else None
+        if not isinstance(nonce, str) or not nonce:
+            return JSONResponse({"detail": "nonce required"}, status_code=400)
+        return {"hmac": auth.probe_hmac(request.app.state.auth_token, nonce)}
 
     hook_state = app.state.hook_state = hooks.HookState()
     dashboard_builder = app.state.dashboard_builder = DashboardBuilder(
@@ -633,11 +875,29 @@ def create_app(
 
     @app.post("/api/update")
     def api_update(request: Request, payload: UpdateIn):
-        # 1) Per-install bearer token. `compare_digest` avoids a timing oracle.
+        # 1) Dual-credential leg. The global gate has already admitted this
+        #    request on EITHER the auth bearer, the update bearer (dual-
+        #    accepted at the gate on this path only), or the session cookie.
+        #    This route's own leg still decides: only the UPDATE token, or
+        #    the session cookie minted from the AUTH token, may authorize an
+        #    install -- the auth bearer alone must not, or the two secrets
+        #    would be one secret under two names and a leak of either opens
+        #    the endpoint beside the whole panel. `compare_digest` avoids a
+        #    timing oracle.
         expected = update.read_or_create_token()
-        auth = request.headers.get("authorization", "")
-        presented = auth[7:] if auth.lower().startswith("bearer ") else ""
-        if not presented or not secrets.compare_digest(presented, expected):
+        header = request.headers.get("authorization", "")
+        presented = header[7:] if header.lower().startswith("bearer ") else ""
+        cookie = request.cookies.get(auth.COOKIE_NAME)
+        # Same single-fail-closed-point rule as the gate (above): no
+        # caller-side `bool(cookie) and` pre-guard -- `cookie_valid` owns
+        # the None/"" leg. `bearer_ok` keeps its `bool(presented) and`:
+        # `secrets.compare_digest` raises TypeError on a None mismatched
+        # type pair only for non-str, and presented is always str here, but
+        # the bool() also short-circuits the empty-string compare the
+        # update-core mutant anchors on -- do not touch that leg.
+        cookie_ok = auth.cookie_valid(cookie, request.app.state.auth_token)
+        bearer_ok = bool(presented) and secrets.compare_digest(presented, expected)
+        if not (bearer_ok or cookie_ok):
             log.warning("refused /api/update: bad or missing token")
             raise HTTPException(status_code=403, detail="bad update token")
         # 2) Sec-Fetch-Site: a browser sets this and a page cannot forge it.

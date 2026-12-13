@@ -497,6 +497,22 @@ def test_index_defers_to_a_running_panel_instead_of_opening_the_database(
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
             posts.append(self.path)
+            if self.path.split("?", 1)[0] == "/api/auth-probe":
+                # Verified panel: answer the probe with the correct HMAC (the
+                # funnel sends it before /api/refresh now).
+                import bridge.auth as _auth
+
+                length = int(self.headers.get("Content-Length", 0))
+                nonce = json.loads(self.rfile.read(length) or b"{}").get("nonce", "")
+                token = _auth.read_or_create_token()
+                body = json.dumps(
+                    {"hmac": _auth.probe_hmac(token, nonce)}).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             body = json.dumps(
                 {"refresh": {"stats": {"files_seen": 7, "files_scanned": 3}}}
             ).encode()
@@ -513,6 +529,11 @@ def test_index_defers_to_a_running_panel_instead_of_opening_the_database(
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("BRIDGE_PORT", str(server.server_address[1]))
     db = tmp_path / "never-opened.db"
+    # Mint the token BEFORE the client probes: `read_token` is read-only, so
+    # a first probe would verify against "" and fail closed.
+    import bridge.auth as _auth_main
+
+    _auth_main.read_or_create_token()
     try:
         code = main(["index", "--projects-dir", str(tmp_path / "projects"),
                      "--db", str(db), "--spool-dir", str(tmp_path / "spool")])
@@ -521,7 +542,7 @@ def test_index_defers_to_a_running_panel_instead_of_opening_the_database(
         server.server_close()
 
     assert code == 0
-    assert posts == ["/api/refresh"]
+    assert posts == ["/api/auth-probe", "/api/refresh"]
     assert not db.exists(), "index opened the database despite a live panel"
     out = capsys.readouterr()
     assert json.loads(out.out)["files_seen"] == 7
@@ -666,12 +687,31 @@ def _answering_panel(monkeypatch):
             self.end_headers()
             self.wfile.write(b"ok")
 
+        def do_POST(self):
+            # The probe: answer with a correct HMAC so the funnel verifies
+            # this stub as a panel (it then carries the bearer to GET /).
+            import bridge.auth as _auth
+
+            length = int(self.headers.get("Content-Length", 0))
+            nonce = json.loads(self.rfile.read(length) or b"{}").get("nonce", "")
+            token = _auth.read_or_create_token()
+            body = json.dumps(
+                {"hmac": _auth.probe_hmac(token, nonce)}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def log_message(self, *args):
             pass
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     monkeypatch.setenv("BRIDGE_PORT", str(server.server_address[1]))
+    import bridge.auth as _auth_bp
+
+    _auth_bp.read_or_create_token()
     return server
 
 

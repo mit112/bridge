@@ -2,10 +2,11 @@
   {
     "name": "resume exec's whatever argv the panel returned, guard removed",
     "file": "src/bridge/cli.py",
-    "old": "        isinstance(argv, list)\n        and len(argv) >= 2",
-    "new": "        True or isinstance(argv, list)\n        and len(argv) >= 2",
+    "old": "    if not (isinstance(argv, list) and len(argv) >= 2",
+    "new": "    if not (True or isinstance(argv, list) and len(argv) >= 2",
     "tests": [
-      "tests/test_cli.py::test_resume_will_not_exec_an_argv_that_is_not_claude"
+      "tests/test_cli.py::test_resume_will_not_exec_an_argv_that_is_not_claude",
+      "tests/test_cli.py::test_resume_refuses_a_pin_passing_argv_with_no_arguments"
     ],
     "expect_count": 1
   },

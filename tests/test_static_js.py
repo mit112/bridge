@@ -4800,7 +4800,7 @@ const dismissButton = {
 };
 const fromEl = { textContent: "" };
 const toEl = { textContent: "" };
-const tokenMeta = { content: TOKEN };
+const tokenMeta = null;  // auth packet: no token is served to JS any more
 
 let copyHandler = null;
 const copyButton = {
@@ -4826,7 +4826,7 @@ const els = {
 };
 globalThis.document = {
   getElementById: (id) => els[id] ?? null,
-  querySelector: (sel) => (sel === 'meta[name="bridge-update-token"]' ? tokenMeta : null),
+  querySelector: () => null,
 };
 
 globalThis.confirm = () => CONFIRM_RESULT;
@@ -4924,12 +4924,15 @@ INSTALLED = "abcdefabcdefabcdefabcdefabcdefabcdefabcd"
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
 def test_update_js_keys_dismissal_by_sha():
     """Static companion to the behavioural tests below -- keeps the literal
-    tokens the brief calls out grep-able even if the harness logic changes."""
+    tokens the brief calls out grep-able even if the harness logic changes.
+    The update button rides the HttpOnly cookie now: it must present NO bearer
+    and scrape NO token (the meta tag is deleted with the auth packet)."""
     js = UPDATE_JS.read_text()
     assert "bridge:update-dismissed:" in js
     assert "latest_sha" in js
     assert "/api/update" in js
-    assert "Authorization" in js and "Bearer" in js
+    assert "Authorization" not in js
+    assert "bridge-update-token" not in js
 
 
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
@@ -4998,18 +5001,20 @@ def test_a_dismissal_recorded_for_sha_a_never_suppresses_sha_b(tmp_path):
 
 
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
-def test_update_now_posts_the_offered_sha_with_the_bearer_token(tmp_path):
+def test_update_now_posts_the_offered_sha_without_a_token_header(tmp_path):
+    """The button rides the session cookie (same-origin fetch sends it); the
+    scraped-meta bearer is gone with the auth packet, so no Authorization
+    header is minted client-side at all."""
     got = _run_update_banner(
         tmp_path,
         diag_update={"state": "behind", "installed_sha": INSTALLED,
                      "latest_sha": SHA_A, "checked_at": "now", "error": None},
-        token="the-install-token",
         apply=True,
     )
     assert len(got["updateCalls"]) == 1
     call = got["updateCalls"][0]
     assert call["url"] == "/api/update"
-    assert call["headers"]["Authorization"] == "Bearer the-install-token"
+    assert "Authorization" not in call["headers"]
     assert call["body"] == {"target_sha": SHA_A}
 
 
