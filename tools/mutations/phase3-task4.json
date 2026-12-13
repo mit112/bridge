@@ -13,7 +13,7 @@
   {
     "name": "drop the empty-body validator, so a PATCH with neither field returns 200",
     "file": "src/bridge/schemas.py",
-    "old": "        if self.status is None and self.next_prompt is None:",
+    "old": "        if self.status is None and self.next_prompt is None and self.kind is None:",
     "new": "        if False:",
     "tests": [
       "tests/test_api.py::test_a_patch_with_neither_field_is_422_not_a_silent_no_op"

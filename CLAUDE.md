@@ -20,10 +20,11 @@ uv run bridge index                         # reindex; defers to a running panel
 
 - `make check` defines green, not a subset. Read its real exit code — never
   pipe it through `tail`/`head` (the shell is zsh, so no `PIPESTATUS` either).
-- 220 tests are collected across the 7 JS-lane files (206 of them gated on
-  `node`: 203 gated defs — 140 in test_static_js, 60 module-gated across
+- 226 tests are collected across the 7 JS-lane files (212 of them gated on
+  `node`: 209 gated defs — 144 in test_static_js, 60 module-gated across
   swap_lifecycle/morph/liverefresh/live_fanout/minidom_ops, 3 view-transition
-  swaps — shell out to `node` and **skip silently** without it).
+  swaps, 2 morph kind-select cases — shell out to `node` and **skip
+  silently** without it).
   `test_static_js.py::test_node_is_present_for_the_js_lane`
   always runs, so a no-node `make check` fails naming the lane instead of
   going green on skips. CI pins Node 20 and runs the suite under a throwaway

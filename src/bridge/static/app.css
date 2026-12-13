@@ -863,6 +863,23 @@ main { width: min(100%, 74rem); margin-inline: auto; padding: 0 var(--space-6) v
 }
 .btn--pin[aria-pressed="true"] { border-color: var(--fg); font-weight: 700; }
 .handoff__status { font-size: .8rem; color: var(--handoff-fg); }
+/* The kind select lives inside the keyed handoff section (see _launch.html),
+   not the actions row: keep it a compact labelled field there, sized like
+   the launch selects so the panel reads as one control family. Colour is
+   never the signal -- the selected option's own text names the state. */
+.handoff__kind { display: inline-flex; align-items: center; gap: .4rem; margin-top: .5rem; }
+.handoff__kind .handoff__label { margin: 0; }
+.handoff__kind-select {
+  font: inherit;
+  font-size: var(--text-sm);
+  min-height: var(--control-min);
+  padding: .25rem .4rem;
+  color: var(--fg);
+  background: var(--field-bg);
+  border: 1px solid var(--field-border);
+  border-radius: var(--radius-sm);
+}
+.handoff__kind-select:disabled { opacity: .7; cursor: progress; }
 
 /* --- Status pills: the semantic-token spelling of what `.risk`/`.status--*`
    already do inline; a later task can move those call sites over without a

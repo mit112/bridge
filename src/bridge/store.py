@@ -912,6 +912,23 @@ class Store:
                     "write discarded", handoff_id, status, expect,
                 )
 
+    def update_handoff_kind(self, handoff_id: str, kind: str) -> None:
+        """Persist a park/block change. `status` and `consumed_at` are left alone.
+
+        A kind change is not a status transition, so it cannot reuse
+        `set_handoff_status`: that stamps `consumed_at` only on the consumed
+        transition, and routing kind through it would either stamp a queued
+        row as consumed or need a second value smuggled through the status
+        column. `create_handoff` cannot do this job either -- its
+        `ON CONFLICT(id) DO NOTHING` is what makes a re-drained spool file
+        idempotent, so an upsert of the same id changes nothing.
+        """
+        with self._lock:
+            self.conn.execute(
+                "UPDATE handoffs SET kind=? WHERE id=?",
+                (kind, handoff_id),
+            )
+
     def update_handoff_prompt(self, handoff_id: str, next_prompt: str) -> None:
         """Persist an inline edit. `status` is deliberately left alone.
 

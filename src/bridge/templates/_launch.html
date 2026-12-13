@@ -200,6 +200,25 @@
       {% if demoted %}
       </details>
       {% endif %}
+      {# The park/block control. INSIDE the keyed section (`data-key` above),
+         with `data-live-preserve` on the select itself -- the same semantics
+         as the prompt textarea: a different handoff id is a different node,
+         so morph REPLACES this subtree wholesale and the old id can never
+         sit beside the new row (`tests/test_morph.py`'s negative control is
+         exactly that bug for the unkeyed shape). The same id keeps the
+         user's in-flight pick across a live refresh. A NULL kind is a legacy
+         row captured before the column existed and renders as `next`, which
+         is what it was -- `overview.KIND_RANK` reads it the same way. #}
+      {% set current_kind = handoff.kind or "next" %}
+      <span class="handoff__kind">
+        <label class="handoff__label" for="{{ hid }}-kind">Handoff kind</label>
+        <select class="handoff__kind-select" id="{{ hid }}-kind"
+                data-handoff-kind="{{ handoff.id }}" data-live-preserve>
+          <option value="next"{% if current_kind == "next" %} selected{% endif %}>Next</option>
+          <option value="blocked"{% if current_kind == "blocked" %} selected{% endif %}>Blocked on you</option>
+          <option value="parked"{% if current_kind == "parked" %} selected{% endif %}>Parked</option>
+        </select>
+      </span>
     </section>
   {% endif %}
 {% endmacro %}
@@ -230,6 +249,15 @@
         <span class="handoff__status" role="status" aria-live="polite"
               data-handoff-dismiss-status="{{ handoff.id }}"></span>
         {% endif %}
+        {# The kind control's OWN status line (raw handoff id, like dismiss --
+         copy keeps `handoff-<id>`, and a shared key would let the two
+         overwrite each other). NOT a sibling of the select: the select lives
+         in `handoff_block`'s keyed section above, this span rides in
+         `handoff_actions`' row here -- and neither is a descendant of a node
+         the other hides, so the announcement still lands after a re-render
+         swaps the section out. #}
+        <span class="handoff__status" role="status" aria-live="polite"
+              data-handoff-kind-status="{{ handoff.id }}"></span>
     </div>
       {# Schedules the CURRENT contents of the prompt field above, read fresh at
          submit time -- the same reason `launch.js`'s click handler never trusts

@@ -1,0 +1,26 @@
+[
+  {
+    "name": "patch guard removed: a consumed or dismissed handoff can be edited again",
+    "file": "src/bridge/routes_handoffs.py",
+    "old": "        if row[\"status\"] != \"queued\":",
+    "new": "        if False:",
+    "tests": [
+      "tests/test_api.py::test_patch_refuses_to_move_a_consumed_handoff_back_to_queued",
+      "tests/test_api.py::test_patch_refuses_to_edit_the_prompt_of_a_dismissed_handoff"
+    ],
+    "expect_count": 1
+  },
+  {
+    "name": "patch guard widens to launching: a mid-flight spawn's row becomes editable",
+    "file": "src/bridge/routes_handoffs.py",
+    "old": "        if row[\"status\"] != \"queued\":",
+    "new": "        if row[\"status\"] not in (\"queued\", \"launching\"):",
+    "tests": [
+      "tests/test_api.py::test_patch_refuses_to_move_a_consumed_handoff_back_to_queued",
+      "tests/test_api.py::test_patch_refuses_to_edit_the_prompt_of_a_dismissed_handoff",
+      "tests/test_api.py::test_patch_still_accepts_both_edits_on_a_queued_handoff",
+      "tests/test_api.py::test_a_launching_handoff_refuses_every_edit"
+    ],
+    "expect_count": 1
+  }
+]

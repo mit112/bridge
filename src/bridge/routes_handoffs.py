@@ -161,22 +161,34 @@ def build_router(
                        "only a queued handoff can be edited",
             )
 
-        if body.next_prompt is not None:
+        if body.next_prompt is not None or body.kind is not None:
             project = store.get_project(row["project_id"])
             # This record REPLACES the creation record -- same `<id>.json` -- so
             # it is built from every column the row shares with `Handoff`, not a
             # hand-picked list. A list is what forgot the fingerprint, thread and
             # kind once they were added, and the rebuild then lost all three.
+            # ONE journal for a combined `{next_prompt, kind}` body: two
+            # sequential journals would let the second overwrite the first's
+            # edit in the replaced record, and the rebuild would resurrect
+            # whichever edit lost. The overrides below carry BOTH edits when
+            # both are present, and the untouched column when only one is.
             carried = {k: row[k] for k in row.keys() if k in _HANDOFF_FIELDS}
             spool.journal(
                 Handoff(**carried | {"project_path": project["path"],
-                                     "next_prompt": body.next_prompt}),
+                                     "next_prompt": (body.next_prompt
+                                                     if body.next_prompt is not None
+                                                     else row["next_prompt"]),
+                                     "kind": (body.kind if body.kind is not None
+                                              else row["kind"])}),
                 cfg.spool_dir,
             )
             # Status untouched: editing a queued prompt leaves it queued. The
             # exact bytes each launch ran are kept separately in
             # `launches.prompt`, so an edit cannot erase what actually ran.
-            store.update_handoff_prompt(handoff_id, body.next_prompt)
+            if body.next_prompt is not None:
+                store.update_handoff_prompt(handoff_id, body.next_prompt)
+            if body.kind is not None:
+                store.update_handoff_kind(handoff_id, body.kind)
 
         if body.status is not None:
             spool.journal_status(handoff_id, body.status, now_epoch(), cfg.spool_dir)

@@ -1116,6 +1116,32 @@ def test_consumed_at_is_stamped_only_by_the_consumed_transition(store):
     assert store.get_handoff("h1")["consumed_at"] == stamped
 
 
+def test_update_handoff_kind_changes_only_the_kind(store):
+    """The panel's kind PATCH needs a write that touches nothing else.
+
+    `set_handoff_status` stamps `consumed_at` on the consumed transition; a
+    kind change is not a status change, so reusing it would either stamp a
+    queued row as consumed or leave the kind unrecorded. This primitive must
+    move `kind` alone -- prompt, status and `consumed_at` all survive it.
+    """
+    pid = store.upsert_project("/d", "d")
+    store.create_handoff(handoff("h1", next_prompt="keep me", kind="next"), pid)
+    before = dict(store.get_handoff("h1"))
+
+    store.update_handoff_kind("h1", "blocked")
+
+    row = store.get_handoff("h1")
+    assert row["kind"] == "blocked"
+    assert row["next_prompt"] == before["next_prompt"]
+    assert row["status"] == before["status"]
+    assert row["consumed_at"] is None
+    assert row["consumed_at"] == before["consumed_at"]
+
+    # And back: `next` is a real value again, not a reset to NULL.
+    store.update_handoff_kind("h1", "next")
+    assert store.get_handoff("h1")["kind"] == "next"
+
+
 def test_set_handoff_status_with_expect_loses_the_race_instead_of_clobbering(
     store, caplog
 ):

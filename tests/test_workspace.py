@@ -764,6 +764,61 @@ def test_current_tab_textareas_are_balanced(tmp_path):
     store.close()
 
 
+def test_kind_control_renders_the_current_kind_inside_the_keyed_section(tmp_path):
+    """The park/block control lives INSIDE the keyed handoff section (option
+    (a) of the placement audit), carrying `data-live-preserve` like the prompt
+    textarea beside it: an unkeyed actions-div copy would freeze the OLD
+    handoff's id beside the NEW row after a morph (`tests/test_morph.py`'s
+    negative control is exactly that bug in miniature). The select's own
+    `selected` option is the server truth -- a NULL (legacy) kind reads as
+    `next`, which is what it was before the column existed."""
+    cfg = load({"db_path": tmp_path / "kind.db", "spool_dir": tmp_path / "spool"})
+    store = Store(cfg.db_path)
+    pid = store.upsert_project("/p/kind-ui", "kind-ui")
+    store.create_handoff(Handoff(
+        id="h1", project_path="/p/kind-ui", next_prompt="keep going",
+        summary="finish the thing", created_at=1, kind="blocked",
+    ), pid)
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
+    html = c.get(f"/project/{pid}?tab=current").text
+
+    # Inside the keyed section, before the section closes.
+    section = html.split('data-handoff-section="h1"', 1)[1].split("</section>", 1)[0]
+    assert 'data-handoff-kind="h1"' in section
+    assert "data-live-preserve" in section.split('data-handoff-kind="h1"', 1)[1].split(">", 1)[0]
+    # The blocked option -- and only it -- carries `selected`.
+    assert '<option value="blocked" selected>Blocked' in section
+    assert '<option value="next" selected>' not in section
+    assert '<option value="parked" selected>' not in section
+    # A visible label names the control, and the status line for this action
+    # is its own key (dismiss keeps the raw id; copy keeps `handoff-<id>`).
+    assert 'for="handoff-h1-kind"' in section
+    assert 'data-handoff-kind-status="h1"' in html
+    assert 'role="status"' in html.split('data-handoff-kind-status="h1"', 1)[0].rsplit("<span", 1)[-1]
+    store.close()
+
+
+def test_a_null_kind_renders_next_as_the_selected_option(tmp_path):
+    """A handoff captured before `kind` existed carries NULL, which every
+    reader (`overview.KIND_RANK`) treats as `next` -- the control must render
+    the same, or an untouched legacy row would offer a blank choice."""
+    cfg = load({"db_path": tmp_path / "kind.db", "spool_dir": tmp_path / "spool"})
+    store = Store(cfg.db_path)
+    pid = store.upsert_project("/p/kind-ui", "kind-ui")
+    store.create_handoff(Handoff(
+        id="h1", project_path="/p/kind-ui", next_prompt="keep going",
+        summary="finish the thing", created_at=1,
+    ), pid)
+    store.conn.execute("UPDATE handoffs SET kind=NULL WHERE id='h1'")
+    c = TestClient(create_app(store, cfg, launch_fn=fake_launch_fn))
+    html = c.get(f"/project/{pid}?tab=current").text
+
+    section = html.split('data-handoff-section="h1"', 1)[1].split("</section>", 1)[0]
+    assert '<option value="next" selected>' in section
+    assert '<option value="blocked" selected>' not in section
+    store.close()
+
+
 def test_dismiss_handoff_hook_present_when_queued(tmp_path):
     c, store, pid = _client_with_handoff(tmp_path)
     html = c.get(f"/project/{pid}?tab=current").text

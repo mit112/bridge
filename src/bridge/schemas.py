@@ -87,22 +87,24 @@ class HandoffIn(BaseModel):
 
 
 class HandoffPatch(BaseModel):
-    """`status`, `next_prompt`, or both — but never neither.
+    """`status`, `next_prompt`, `kind`, or any combination — but never none.
 
-    Both fields are optional because the panel edits a prompt without touching
-    the status and dismisses a handoff without touching its text. Optional fields
-    alone, though, make `PATCH {}` a 200 that changes nothing, so the validator
-    below rejects the empty body outright: a silent no-op is indistinguishable
-    from a saved edit at the far end of a `fetch()`.
+    Every field is optional because the panel edits a prompt without touching
+    the status, dismisses a handoff without touching its text, and parks or
+    blocks one without touching either. Optional fields alone, though, make
+    `PATCH {}` a 200 that changes nothing, so the validator below rejects the
+    empty body outright: a silent no-op is indistinguishable from a saved
+    edit at the far end of a `fetch()`.
     """
 
     status: HandoffStatus | None = None
     next_prompt: str | None = None
+    kind: HandoffKind | None = None
 
     @model_validator(mode="after")
     def _at_least_one_field(self):
-        if self.status is None and self.next_prompt is None:
-            raise ValueError("supply status, next_prompt, or both")
+        if self.status is None and self.next_prompt is None and self.kind is None:
+            raise ValueError("supply status, next_prompt, kind, or a combination")
         return self
 
 
