@@ -127,13 +127,21 @@ def _clear_pycache() -> int:
 
 
 def _pytest(tests: list[str]) -> subprocess.CompletedProcess:
+    # Preserve the caller's PATH rather than pinning /usr/bin:/bin: ~350 tests
+    # shell out to `node`, which lives in a toolcache or Homebrew prefix on
+    # most machines, and a stripped PATH makes those tests skip silently --
+    # a survivor verdict measured against skipped JS tests is worthless.
+    # Hermeticity does not depend on PATH: conftest redirects HOME and the
+    # config/registry paths regardless of what PATH contains.
+    import os
+
     return subprocess.run(
         [".venv/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *tests],
         cwd=REPO,
         capture_output=True,
         text=True,
         env={
-            "PATH": "/usr/bin:/bin",
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
             "HOME": str(Path.home()),
             "PYTHONDONTWRITEBYTECODE": "1",
             "PYTHONPYCACHEPREFIX": "",

@@ -43,6 +43,15 @@ jobs:
       - name: Sync dependencies (with dev extras)
         run: uv sync --extra dev
 
+      # The falsification harness self-check: proves tools/falsify.py can
+      # still tell a caught mutation from a survived one ("1 caught / 1
+      # survived"). If the harness rots, every mutation verdict in the repo
+      # is untrustworthy, so this gates the required check. Only the
+      # self-test spec runs here (~1s); the full 455+ mutation sweep stays a
+      # local `make mutate`, not a required check.
+      - name: Falsification harness self-check
+        run: make mutate-selftest
+
       - name: Run the test suite under a clean HOME (hermetic)
         env:
           # The suite must pass with no real ~/.bridge or ~/.claude corpus
