@@ -34,7 +34,7 @@ jobs:
       # happens to ship Node today, so this lane has only ever run by
       # accident of the runner image, never because CI guaranteed it. Pin it
       # explicitly so a future runner-image change can't quietly turn the
-      # ~195-test JS lane into no-ops with a green checkmark.
+      # ~240-test JS lane into no-ops with a green checkmark.
       - name: Install Node (required by the JS test lane)
         uses: actions/setup-node@v4
         with:

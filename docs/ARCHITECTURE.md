@@ -79,6 +79,9 @@ Each unit has one job, a typed interface, and independent tests.
 
 - **`transcripts`** — JSONL → typed `SessionRecord`. Pure functions over paths,
   stdlib only. This is the one real engineering problem (see below).
+- **`models`** — the typed dataclasses the pipeline carries between modules
+  (`SessionRecord`, `GitState`, `Handoff`, `Launch`, `ScheduledRun`, `Card`),
+  so no module re-invents a row shape.
 - **`indexer`** — orchestrates incremental scans and upserts into the store,
   mapping moved project paths to a canonical path so split history merges.
 - **`gitprobe`** — repo path → branch, dirty count, ahead/behind, last commit, and
@@ -116,10 +119,31 @@ Each unit has one job, a typed interface, and independent tests.
 - **`spool` / `schedspool`** — on-disk durability queues (see *Durability*).
 - **`scheduler` / `schedule_view`** — scheduled sessions.
 - **`notify` / `watcher`** — push-based liveness (see *Liveness*).
+- **`hooks`** — the one state polling cannot see: a session sitting at a
+  permission prompt. In-memory and expiring by design; JSONL stays the
+  reconciliation source of truth.
+- **`refresh`** — in-process refresh ownership: the gate that stops an
+  explicit refresh and the periodic worker scanning from the same stale
+  boundary at once. The periodic reindex is not the watcher's duplicate.
+- **`drift`** — what moved in the repo between a handoff being written and
+  being run (see *Drift* below). One comparison, shared by the card and the
+  launch bytes, so they cannot disagree.
 - **`backfill`** — one-time, LLM-free seed of history from existing transcripts.
 - **`cards` / `dashboard` / `overview` / `projects_view` / `sessionmeta` /
-  `settings_view`** — the server-rendered surfaces.
+  `settings_view` / `workspace`** — the server-rendered surfaces; `workspace`
+  is the tabbed `/project/{id}` read model, built on `cards` so the two never
+  diverge on git or liveness.
 - **`config`** — `~/.bridge/config.toml`.
+- **`__init__` / `__main__`** — the package spine: `__version__` from package
+  metadata (no second copy to drift), one-time logging config, and the
+  `bridge` entry point.
+- **`_build`** — the commit-SHA sentinel: a plain committed module declaring
+  `COMMIT_SHA = "unknown"`, overwritten only by the Homebrew formula at
+  install time; git installs read the commit from `direct_url.json` instead.
+- **`setup` / `update` / `diagnose`** — the install lifecycle: interactive
+  first-run setup (config, LaunchAgent, handoff command) and the one pinned-SHA
+  update primitive the CLI and panel button share; `diagnose` renders a
+  read-only snapshot for a bug report — no database, no mutation, no network.
 
 ## The incremental indexer
 

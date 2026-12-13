@@ -69,8 +69,9 @@ uv run bridge index                         # reindex; defers to a running panel
   PATH. Never let a test reach `osascript` or a real `claude`.
 - `launch()` claims the handoff before dispatching. Anything that can refuse a
   launch runs inside `_handed_back_on_refusal`, ahead of the `launches` row.
-- `permission_mode` is a closed set, validated, and never persisted or
-  pre-armed. `launcher.MODES` ≠ `SCHEDULABLE_MODES` (`exec` cannot be scheduled).
+- `permission_mode` is a closed set, validated, and never persisted on a
+  handoff or launch row or pre-armed (a scheduled run does persist it by
+  design). `launcher.MODES` ≠ `SCHEDULABLE_MODES` (`exec` cannot be scheduled).
 
 **Tests**
 - Hermetic: autouse fixtures in `tests/conftest.py` point `$HOME` at a tmp dir,
