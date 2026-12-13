@@ -127,7 +127,7 @@ def _clear_pycache() -> int:
 
 
 def _pytest(tests: list[str]) -> subprocess.CompletedProcess:
-    # Preserve the caller's PATH rather than pinning /usr/bin:/bin: ~400 tests
+    # Preserve the caller's PATH rather than pinning /usr/bin:/bin: ~200 tests
     # shell out to `node`, which lives in a toolcache or Homebrew prefix on
     # most machines, and a stripped PATH makes those tests skip silently --
     # a survivor verdict measured against skipped JS tests is worthless.
