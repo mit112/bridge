@@ -352,6 +352,82 @@ def test_schedule_row_interactive_terminal_non_retryable_omits_retry():
     assert "data-scheduled-retry=" not in html
 
 
+def test_schedule_row_renders_what_will_run_in_words():
+    """A scheduled row used to show only time/project/status/mode/error --
+    nothing that said what the run would DO. The preview, summary and
+    model/effort now render as text beside the status (never colour-alone),
+    and a run authored from a handoff links back to it."""
+    row = ScheduleRow(
+        id="s9", project_id=7, project_name="Demo",
+        prompt_preview="refactor the thing",
+        prompt="refactor the thing end to end",
+        summary="Cleanup pass",
+        model="claude-opus-5", effort="high",
+        scheduled_for=1735700000, status="pending", error=None,
+        scheduled_for_utc="2025-01-01 00:00 UTC",
+        scheduled_for_iso="2025-01-01T00:00:00+00:00",
+        mode="terminal", source_handoff_id="h9",
+    )
+    html = _module().schedule_row(row, interactive=True)
+    # The visible text is the preview itself, not just its title: a row whose
+    # preview span renders empty (title only) shows nothing that will run.
+    assert 'data-scheduled-prompt-preview title="refactor the thing">refactor the thing<' in html
+    assert "Cleanup pass" in html
+    assert "claude-opus-5" in html and "high" in html
+    assert 'href="/project/7?tab=handoffs"' in html
+    assert "from handoff" in html
+
+
+def test_schedule_row_permission_renders_only_when_the_run_carries_one():
+    """Permission is display-only here: shown when a run already carries one
+    (authored through the API), never invented for a run that does not."""
+    base = dict(
+        id="s10", project_id=7, project_name="Demo", prompt_preview="go",
+        scheduled_for=1735700000, status="pending", error=None,
+        scheduled_for_utc="2025-01-01 00:00 UTC",
+        scheduled_for_iso="2025-01-01T00:00:00+00:00", mode="terminal",
+    )
+    plain = _module().schedule_row(ScheduleRow(**base), interactive=True)
+    assert "acceptEdits" not in plain
+    armed = _module().schedule_row(
+        ScheduleRow(**base, permission_mode="acceptEdits"), interactive=True,
+    )
+    assert "acceptEdits" in armed
+
+
+def test_schedule_row_edit_panel_carries_every_editable_field_labelled():
+    """The panel used to offer only the datetime, while `SchedulePatch`
+    accepts prompt/model/effort/mode too -- so a pending run's contents
+    could not be fixed from the panel at all. Every control is labelled,
+    the prompt starts at the run's full stored text, and there is still no
+    permission control (a separate decision; display is not editing)."""
+    row = ScheduleRow(
+        id="s11", project_id=7, project_name="Demo",
+        prompt_preview="go", prompt="the full stored prompt",
+        model="claude-opus-5", effort="high",
+        scheduled_for=1735700000, status="pending", error=None,
+        scheduled_for_utc="2025-01-01 00:00 UTC",
+        scheduled_for_iso="2025-01-01T00:00:00+00:00", mode="background",
+    )
+    html = _module().schedule_row(row, interactive=True)
+    for hook in (
+        "data-scheduled-edit-when",
+        "data-scheduled-edit-mode",
+        "data-scheduled-edit-prompt",
+        "data-scheduled-edit-model",
+        "data-scheduled-edit-effort",
+    ):
+        assert f'{hook}="s11"' in html, hook
+    for label in ("Run at", "Mode", "Prompt", "Model", "Effort"):
+        assert f">{label}</label>" in html, label
+    assert "the full stored prompt" in html
+    assert 'value="claude-opus-5"' in html
+    assert 'value="high"' in html
+    assert '<option value="background" selected>background</option>' in html
+    assert "data-scheduled-edit-perm" not in html
+    assert "scheduled-edit-s11-perm" not in html
+
+
 def test_schedule_row_is_keyed_on_its_id_for_the_live_morph():
     """Same reason the handoff section carries a key: this row's edit panel and
     toggle are `data-live-preserve`, so morph.js's positional fallback for an

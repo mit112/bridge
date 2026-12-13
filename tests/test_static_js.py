@@ -2770,6 +2770,128 @@ def test_editing_a_schedule_updates_the_datetime_attribute_not_just_the_text(tmp
     assert got["status"] == "✓ Saved"
 
 
+SCHEDULE_EDIT_SAVE_PATCH_HARNESS = """
+globalThis.window = globalThis;
+let clickHandler = null;
+let sentBody = null;
+
+const timeEl = {
+  attrs: { "data-scheduled-for": "1000" },
+  setAttribute(name, value) { this.attrs[name] = String(value); },
+  getAttribute(name) { return this.attrs[name] ?? null; },
+  textContent: "",
+};
+const whenInput = {
+  value: "2026-06-01T10:00",
+  defaultValue: "",
+  attrs: { "data-scheduled-epoch": "1000" },
+  setAttribute(name, value) { this.attrs[name] = String(value); },
+  getAttribute(name) { return this.attrs[name] ?? null; },
+};
+const promptField = { value: "new prompt here", defaultValue: "old prompt" };
+const modeField = { value: "background", defaultValue: "terminal" };
+const modelField = { value: "", defaultValue: "claude-opus-5" };
+const effortField = { value: "high", defaultValue: "high" };
+const panel = {
+  querySelector(sel) {
+    if (sel === "[data-scheduled-edit-prompt]") return promptField;
+    if (sel === "[data-scheduled-edit-mode]") return modeField;
+    if (sel === "[data-scheduled-edit-model]") return modelField;
+    if (sel === "[data-scheduled-edit-effort]") return effortField;
+    return null;
+  },
+};
+const previewEl = {
+  textContent: "old prompt",
+  attrs: { title: "old prompt" },
+  setAttribute(name, value) { this.attrs[name] = String(value); },
+  getAttribute(name) { return this.attrs[name] ?? null; },
+};
+const optionsEl = {
+  textContent: "claude-opus-5",
+  remove() { this.removed = true; },
+};
+const statusNode = { textContent: "" };
+const row = {
+  querySelector(sel) {
+    if (sel === "[data-scheduled-for]") return timeEl;
+    if (sel === "[data-scheduled-prompt-preview]") return previewEl;
+    if (sel === "[data-scheduled-options]") return optionsEl;
+    return null;
+  },
+  querySelectorAll: () => [],
+};
+
+globalThis.document = {
+  addEventListener(type, fn) { if (type === "click") clickHandler = fn; },
+  querySelector(sel) {
+    if (sel === '[data-scheduled-edit-when="j1"]') return whenInput;
+    if (sel === '[data-scheduled-edit-panel="j1"]') return panel;
+    if (sel === '[data-scheduled-job="j1"]') return row;
+    if (sel === '[data-scheduled-status="j1"]') return statusNode;
+    return null;
+  },
+};
+globalThis.fetch = async (url, opts) => {
+  sentBody = opts && opts.body ? JSON.parse(opts.body) : null;
+  return {
+    ok: true, status: 200,
+    json: async () => ({
+      id: "j1", scheduled_for: 1780308000,
+      prompt: "new prompt here", model: null, effort: null,
+    }),
+  };
+};
+
+const fs = require("fs");
+eval(fs.readFileSync(process.argv[2], "utf8"));
+
+const editSave = {
+  getAttribute: () => "j1",
+  closest: (sel) => (sel === "[data-scheduled-edit-save]" ? editSave : null),
+  disabled: false,
+};
+
+clickHandler({ target: editSave }).then(() => {
+  console.log(JSON.stringify({
+    body: sentBody,
+    preview: previewEl.textContent,
+    previewTitle: previewEl.getAttribute("title"),
+    optionsRemoved: optionsEl.removed === true,
+    optionsText: optionsEl.textContent,
+    promptBaseline: promptField.defaultValue,
+    modelBaseline: modelField.defaultValue,
+    status: statusNode.textContent,
+  }));
+});
+"""
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_schedule_edit_save_sends_only_changed_fields_and_repaints_the_row(tmp_path):
+    """The edit panel carries prompt/mode/model/effort beside the time. Save
+    must PATCH only what changed (an unchanged field would re-journal a
+    value nobody touched), clear a blanked model to an explicit null, and
+    repaint the row's preview/options from the response so the settled row
+    matches what a reload renders."""
+    got = _run_node(
+        tmp_path, "schedule_edit_save_patch.js",
+        SCHEDULE_EDIT_SAVE_PATCH_HARNESS, SCHEDULE_JS,
+    )
+    assert got["body"]["prompt"] == "new prompt here"
+    assert got["body"]["mode"] == "background"
+    assert got["body"]["model"] is None
+    assert "effort" not in got["body"]
+    assert got["body"]["scheduled_for"] == 1780308000
+    assert "permission_mode" not in got["body"]
+    assert got["preview"] == "new prompt here"
+    assert got["previewTitle"] == "new prompt here"
+    assert got["optionsRemoved"] is True
+    assert got["promptBaseline"] == "new prompt here"
+    assert got["modelBaseline"] == ""
+    assert got["status"] == "✓ Saved"
+
+
 # --- (d) The Scheduled section's cancel handler -----------------------------
 
 SCHEDULE_CANCEL_HARNESS = """
