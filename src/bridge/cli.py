@@ -433,6 +433,13 @@ def cmd_launch(args, cfg) -> int:
     print(f"bridge: launched {args.mode} session "
           f"{result.get('session_id') or result.get('launch_id')}",
           file=sys.stderr)
+    if result.get("note"):
+        # The launch started, so this is not a failure exit -- but a note the
+        # panel attached (a journal failure above all) used to be dropped
+        # here, so a consumed-but-unjournalled handoff looked exactly like a
+        # durable one. Print it whole rather than filtering for one cause:
+        # every note is non-fatal news the caller would otherwise never see.
+        print(f"bridge launch: note: {result['note']}", file=sys.stderr)
     return 0
 
 
@@ -545,6 +552,12 @@ def cmd_resume(args, cfg) -> int:
               f"follows and is not lost:\n{prompt}", file=sys.stderr)
         return 1
 
+    if result.get("note"):
+        # Same dropped-note hole as `cmd_launch`, but here every later line
+        # is either this banner or the exec itself -- so a consumed-but-
+        # unjournalled handoff would otherwise resume in total silence
+        # about the resurrection risk it now carries.
+        print(f"bridge resume: note: {result['note']}", file=sys.stderr)
     summary = h.get("summary") or "no summary"
     print(f"bridge: resuming handoff {h['id']} ({summary})", file=sys.stderr)
     try:

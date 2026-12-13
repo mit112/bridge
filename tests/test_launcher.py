@@ -796,6 +796,77 @@ def test_a_successful_launch_consumes_and_journals_the_handoff(store, cfg, proje
 # row with this id exist" gated it.
 
 
+def test_a_failed_status_journal_surfaces_in_the_note_but_still_consumes(
+    store, cfg, project, fake_claude, monkeypatch
+):
+    """The session already spawned, so consuming in the database is forced --
+    it cannot be un-run. The defect was never the consume; it was that the
+    failure rode out only in `note`, which every consumer dropped.
+
+    So: all three attempts fail, the note names the failure AND the
+    consequence (a rebuild resurrects this prompt as queued), the DB row is
+    still consumed, and no status record exists. Note the assertion on the
+    attempt count: three tries, not one -- a transient disk spike must not
+    be the thing that manufactures a resurrection.
+    """
+    from bridge import spool
+
+    hid = queue_handoff(store, str(project))
+    attempts = {"n": 0}
+
+    def boom(*a, **kw):
+        attempts["n"] += 1
+        raise OSError("disk full")
+
+    monkeypatch.setattr(spool, "journal_status", boom)
+
+    result = launcher.launch(
+        store, cfg, spec(project_path=str(project), session_id=None), hid,
+        run=recorder(proc(0)),
+    )
+
+    assert result.outcome == "started", result.error
+    assert attempts["n"] == 3
+    assert result.note and "status journal failed" in result.note
+    assert "may reappear as queued" in result.note
+    assert store.get_handoff(hid)["status"] == "consumed"
+    assert status_records(cfg) == []
+
+
+def test_a_transient_status_journal_failure_recovers_on_retry(
+    store, cfg, project, fake_claude, monkeypatch
+):
+    """Fail twice, succeed on the third: no note, one record, and it is the
+    record the first attempt would have written -- same `at`, since the
+    filename is keyed on it and a fresh timestamp would be a second record
+    for one consumption."""
+    from bridge import spool
+
+    hid = queue_handoff(store, str(project))
+    real = spool.journal_status
+    seen_at = []
+
+    def flaky(handoff_id, status, at, spool_dir):
+        seen_at.append(at)
+        if len(seen_at) < 3:
+            raise OSError("disk full")
+        return real(handoff_id, status, at, spool_dir)
+
+    monkeypatch.setattr(spool, "journal_status", flaky)
+
+    result = launcher.launch(
+        store, cfg, spec(project_path=str(project), session_id=None), hid,
+        run=recorder(proc(0)),
+    )
+
+    assert result.outcome == "started", result.error
+    assert result.note is None
+    assert len(seen_at) == 3 and len(set(seen_at)) == 1
+    assert status_records(cfg) == [
+        {"handoff_id": hid, "status": "consumed", "at": seen_at[0]}
+    ]
+
+
 def test_launch_rejects_a_handoff_queued_under_a_different_project(
     store, cfg, project, tmp_path, fake_claude,
 ):

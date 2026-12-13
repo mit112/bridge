@@ -196,6 +196,77 @@ def test_launch_js_sends_the_selected_permission_mode(tmp_path):
     assert body["effort"] == "xhigh"
 
 
+LAUNCH_NOTE_HARNESS = """
+globalThis.window = globalThis;
+let clickHandlers = [];
+const statusNode = { textContent: "" };
+const controls = {
+  '[data-launch="launch-1"]': {
+    getAttribute: (name) => ({
+      "data-launch-path": "/Users/you/dev/demo",
+      "data-launch-prompt": null,
+    }[name] ?? null),
+  },
+  '[data-launch-status="launch-1"]': statusNode,
+  '[data-launch-model="launch-1"]': { value: null },
+  '[data-launch-effort="launch-1"]': { value: null },
+  '[data-launch-perm="launch-1"]': { value: null },
+};
+globalThis.document = {
+  addEventListener(type, fn) { if (type === "click") clickHandlers.push(fn); },
+  getElementById: () => null,
+  querySelector: (sel) => controls[sel] ?? null,
+  createRange: () => ({}),
+};
+globalThis.navigator = { clipboard: { writeText: async () => {} } };
+window.bridgeLaunchBody = () => ({ project_path: "/Users/you/dev/demo" });
+globalThis.fetch = async () => ({
+  ok: true, status: 200,
+  json: async () => ({ outcome: "started", note: LAUNCH_NOTE }),
+});
+const fs = require("fs");
+eval(fs.readFileSync(process.argv[2], "utf8"));
+
+const button = {
+  getAttribute: () => "launch-1",
+  closest: () => button,
+  disabled: false,
+  setAttribute() {}, removeAttribute() {},
+};
+const event = { target: { closest: (sel) =>
+  sel === "[data-launch-button]" ? button : null } };
+Promise.all(clickHandlers.map((fn) => fn(event))).then(() => {
+  console.log(JSON.stringify({ status: statusNode.textContent }));
+});
+"""
+
+
+def _run_launch_note(tmp_path, note) -> dict:
+    harness = tmp_path / "launch_note_harness.js"
+    harness.write_text(LAUNCH_NOTE_HARNESS.replace("LAUNCH_NOTE", json.dumps(note)))
+    proc = subprocess.run(
+        [_node(), str(harness), str(LAUNCH_JS)], capture_output=True, text=True, timeout=NODE_TIMEOUT_S
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+@pytest.mark.skipif(_node() is None, reason="node is not installed")
+def test_a_started_launch_with_a_note_announces_the_warning(tmp_path):
+    """A `note` on a started launch -- above all a journal failure, where
+    the handoff was consumed in the database but the journal never heard of
+    it and a database loss would resurrect the prompt as queued -- used to
+    collapse into a plain "✓ Launched". The announcement must carry the
+    warning in text, the way schedule.js replaces "✓ Scheduled" when
+    `journaled` is false."""
+    note = ("status journal failed: OSError('disk full'); the consumed status "
+            "was NOT journalled")
+    got = _run_launch_note(tmp_path, note)
+    assert got["status"].startswith("⚠ Launched — but:")
+    assert "status journal failed" in got["status"]
+    assert "NOT journalled" in got["status"]
+
+
 @pytest.mark.skipif(_node() is None, reason="node is not installed")
 def test_launch_js_sends_the_empty_default_rather_than_omitting_it(tmp_path):
     """The no-flag option posts "", which the server treats as none. Sending it

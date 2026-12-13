@@ -146,6 +146,16 @@ def _fire_claimed_job(store: Store, cfg: Config, row, launch_fn: LaunchFn):
         )
         store.finish_scheduled_run(id, status="indeterminate", error=str(exc))
     else:
+        if result.note:
+            # No caller sees this result: run-now's route returns the row,
+            # and the scheduler discards it entirely. A note -- above all a
+            # failed status journal, where the handoff was consumed in the
+            # database but the journal never heard of it -- would otherwise
+            # vanish here and the run would look cleanly durable. The log is
+            # the only surface a scheduled fire has, so say it there.
+            log.warning(
+                "scheduled run %r started with a note: %s", id, result.note
+            )
         if result.outcome == "started":
             store.finish_scheduled_run(
                 id, status="fired", launch_id=result.launch_id, fired_at=now_epoch()

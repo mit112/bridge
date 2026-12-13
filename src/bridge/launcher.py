@@ -732,10 +732,34 @@ def _started(store, cfg, launch_id, handoff_id, session_id=None, short_id=None,
     if handoff_id:
         # Journal first, then update: the journal is what survives
         # `rm ~/.bridge/bridge.db`, so it must never lag the database it rebuilds.
-        try:
-            spool.journal_status(handoff_id, "consumed", now_epoch(), cfg.spool_dir)
-        except Exception as exc:  # noqa: BLE001 - a running session is not undone
-            note = f"{note + '; ' if note else ''}status journal failed: {exc!r}"
+        # `at` is fixed before the retries: `journal_status` names its file by
+        # epoch seconds, so a later attempt must replay the SAME record, not a
+        # newer one -- a retry with a fresh timestamp would be a second status
+        # record for one consumption, and could collide with a genuinely later
+        # status change inside the same second.
+        at = now_epoch()
+        last_exc: Exception | None = None
+        for _attempt in range(3):
+            try:
+                spool.journal_status(handoff_id, "consumed", at, cfg.spool_dir)
+                last_exc = None
+                break
+            except Exception as exc:  # noqa: BLE001 - a running session is not undone
+                last_exc = exc
+        if last_exc is not None:
+            # The DB row still becomes `consumed` below -- forced once the
+            # spawn happened, since the session cannot be un-run -- but the
+            # journal now lags on this one handoff. Say so in the note AND
+            # spell out the consequence: after a database loss the creation
+            # record alone replays this prompt as `queued`, so an
+            # already-run prompt can come back. Dropping `note` here was
+            # the bug this text exists against.
+            note = (
+                f"{note + '; ' if note else ''}status journal failed: "
+                f"{last_exc!r}; the consumed status was NOT journalled — "
+                "if the database is lost this already-run prompt may "
+                "reappear as queued"
+            )
         # `launch()` claimed this handoff before spawning, so `launching` is
         # the only state it can legitimately be in; anything else means
         # something else moved the row and consumption must not clobber it.

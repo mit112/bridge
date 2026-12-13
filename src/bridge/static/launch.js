@@ -214,7 +214,18 @@ document.addEventListener("click", async (event) => {
       return;
     }
 
-    announce(key, "✓ Launched — the session is opening in Terminal");
+    // A `note` on a started launch (above all a journal failure: the
+    // handoff was consumed in the database but the journal never heard of
+    // it, so a database loss would resurrect this prompt as queued) must
+    // not collapse into a plain "✓ Launched" -- that would claim a
+    // durability the write never achieved, exactly as schedule.js's
+    // `journaled: false` branch warns. Text, not colour alone.
+    announce(
+      key,
+      data.note
+        ? `⚠ Launched — but: ${data.note}`
+        : "✓ Launched — the session is opening in Terminal",
+    );
     launched = true;
   } catch (error) {
     const text = field ? field.value : "";
