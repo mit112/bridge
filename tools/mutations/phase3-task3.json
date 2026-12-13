@@ -105,7 +105,7 @@
   {
     "name": "skip journalling the consumption, so a rebuild re-offers a launched prompt",
     "file": "src/bridge/launcher.py",
-    "old": "            spool.journal_status(handoff_id, \"consumed\", now_epoch(), cfg.spool_dir)",
+    "old": "                spool.journal_status(handoff_id, \"consumed\", at, cfg.spool_dir)",
     "new": "            pass",
     "tests": [
       "tests/test_launcher.py::test_a_successful_launch_consumes_and_journals_the_handoff"

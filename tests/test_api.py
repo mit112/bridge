@@ -3648,6 +3648,32 @@ def test_a_journal_failure_does_not_cost_the_user_the_schedule(client, monkeypat
     assert r.json()["journaled"] is False
 
 
+def test_a_scheduled_fire_logs_the_launch_note(launch_app, monkeypatch, caplog):
+    """The scheduler tail has no caller to show a note to: `run-now` returns
+    the row dict, and the background scheduler discards the result outright.
+    A note -- above all a failed handoff-status journal, where consumption
+    reached the database but not the journal -- would otherwise vanish,
+    leaving a run that looks cleanly durable. The log line is the only
+    surface a scheduled fire has, so it belongs in `firing`."""
+    import logging
+
+    c, store, _, fake = launch_app
+    jid = c.post("/api/schedule", json={"project_path": DEMO, "prompt": "go",
+        "scheduled_for": 9_000_000_000, "mode": "background"}).json()["id"]
+    fake.result = launcher.LaunchResult(
+        "L9", "started",
+        note="status journal failed: OSError('disk full'); the consumed "
+             "status was NOT journalled")
+
+    with caplog.at_level(logging.WARNING, logger="bridge.firing"):
+        r = c.post(f"/api/schedule/{jid}/run-now")
+
+    assert r.status_code == 200
+    assert store.get_scheduled_run(jid)["status"] == "fired"
+    assert "started with a note" in caplog.text
+    assert "NOT journalled" in caplog.text
+
+
 def test_running_a_schedule_now_journals_the_claim_before_firing(
     launch_app, tmp_path, monkeypatch
 ):

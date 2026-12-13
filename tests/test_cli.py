@@ -732,6 +732,50 @@ def test_resume_checks_claude_is_on_path_before_claiming_anything(
     assert "not on PATH" in capsys.readouterr().err
 
 
+def test_launch_prints_the_panels_note_instead_of_dropping_it(
+    monkeypatch, tmp_path, fake_server, capsys
+):
+    """`note` reaches the JSON response but nothing read it, so a launch that
+    consumed its handoff without journalling that consumption announced
+    exactly like a durable one. Repeating it is the surfacing -- still a
+    success exit, because the session did start."""
+    note = ("status journal failed: OSError('disk full'); the consumed status "
+            "was NOT journalled — if the database is lost this already-run "
+            "prompt may reappear as queued")
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(note=note)
+    code, _ = run_launch(monkeypatch, tmp_path, fake_server["port"], argv=[
+        "launch", "--project", DEMO, "--handoff", "h1",
+    ])
+    out = capsys.readouterr()
+    assert code == 0
+    assert "bridge launch: note: " in out.err
+    assert note in out.err
+
+
+def test_resume_prints_the_panels_note_before_it_execs(
+    monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
+):
+    """The resume twin: every line after this point is the banner or the
+    exec itself, so a dropped note would resume in silence about the
+    resurrection risk the handoff now carries."""
+    note = ("status journal failed: OSError('disk full'); the consumed status "
+            "was NOT journalled — if the database is lost this already-run "
+            "prompt may reappear as queued")
+    fake_server["code"] = 200
+    fake_server["post_body"] = started(
+        argv=[str(fake_claude_bin), "--session-id", "x", "go"], prompt="go",
+        note=note)
+    code, _ = run_resume(monkeypatch, tmp_path, fake_server["port"])
+    out = capsys.readouterr()
+    assert code == 0
+    assert execs == [(str(fake_claude_bin),
+                      [str(fake_claude_bin), "--session-id", "x", "go"])]
+    assert "resuming handoff" in out.err
+    assert "bridge resume: note: " in out.err
+    assert note in out.err
+
+
 def test_resume_will_not_exec_an_argv_that_is_not_claude(
     monkeypatch, tmp_path, fake_server, fake_claude_bin, execs, capsys
 ):
