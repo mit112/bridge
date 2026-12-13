@@ -16,16 +16,17 @@
     "new": "    store.put_git_cache(project_id, git, now)\n    if False:\n        pass",
     "tests": [
       "tests/test_cards.py::test_an_unavailable_probe_never_overwrites_the_cache",
-      "tests/test_cards.py::test_not_a_repo_does_not_overwrite_a_good_cached_state"
+      "tests/test_cards.py::test_not_a_repo_evicts_the_cached_state"
     ],
     "expect_count": 1
   },
   {
-    "name": "treat not_a_repo as transient too, so a deleted repo shows a fossil branch forever",
+    "name": "skip the not_a_repo eviction, so a deleted repo keeps serving its fossil cache row forever",
     "file": "src/bridge/cards.py",
-    "old": "    elif git.status == \"unavailable\":",
-    "new": "    elif git.status in (\"unavailable\", \"not_a_repo\"):",
+    "old": "    elif git.status == \"not_a_repo\":\n        store.delete_git_cache(project_id)",
+    "new": "    elif git.status == \"not_a_repo\":\n        pass",
     "tests": [
+      "tests/test_cards.py::test_not_a_repo_evicts_the_cached_state",
       "tests/test_cards.py::test_not_a_repo_is_reported_not_papered_over"
     ],
     "expect_count": 1
