@@ -150,6 +150,9 @@ Rules that matter:
   status. The panel rejected the payload itself, gave its reason on the same line, and the
   CLI saved the payload where nothing will ever retry it (the path follows). Tell the user,
   quote the reason, and fix and rerun rather than reporting it as captured.
+- **Exit 0, stderr says `not saved durably`** — recorded in the panel's database but **not**
+  its journal, so a database reset could lose it. Still queued and launchable; report it as
+  captured-with-a-warning, never as plainly queued.
 - **Exit 0, stderr prints the prompt back** — spooling itself failed. The prompt survives in
   this transcript only. Tell the user plainly and paste the path you tried.
 - **Non-zero** — a real failure. The usual cause is an empty prompt, which exits 2. Fix and

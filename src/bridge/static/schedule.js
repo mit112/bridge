@@ -517,10 +517,18 @@ document.addEventListener("click", async (event) => {
       // which the response reports.
       bumpScheduledCount(-1);
       settleRow(id, data.status, data.error);
+      // A `note` on a fired run (above all a failed status journal: the
+      // handoff was consumed in the database but the journal never heard of
+      // it, so a database loss would resurrect this prompt as queued) must
+      // not collapse into a plain "✓ Launched" -- that would claim a
+      // durability the write never achieved, exactly as launch.js's note
+      // branch warns. Text, not colour alone.
       announce(
         key,
         data.status === "fired"
-          ? "✓ Launched — the session is opening in Terminal"
+          ? data.note
+            ? `⚠ Launched — but: ${data.note}`
+            : "✓ Launched — the session is opening in Terminal"
           : `⚠ ${data.status}${data.error ? " — " + data.error : ""}`,
       );
     } catch (error) {
@@ -564,7 +572,15 @@ document.addEventListener("click", async (event) => {
         return;
       }
       if (data.status === "fired") {
-        announce(key, "✓ Retried — the session is opening in Terminal");
+        // The retry twin of run-now's note branch above: a fired retry whose
+        // consumption journal failed must announce the warning, not a plain
+        // "✓ Retried". Text, not colour alone.
+        announce(
+          key,
+          data.note
+            ? `⚠ Retried — but: ${data.note}`
+            : "✓ Retried — the session is opening in Terminal",
+        );
         focusScheduledSection();   // the clicked button is about to go
         retryButton.remove();
         return;

@@ -3512,6 +3512,7 @@ def test_run_now_fires_through_fire_with_the_row_snapshot(launch_app):
     assert spec.mode == "background"
     assert spec.permission_mode == "bypassPermissions"
     assert handoff_id is None
+    assert r.json().get("note") is None  # the fake warns about nothing: no note rides along
     row = store.get_scheduled_run(jid)
     assert row["status"] == "fired"
     assert row["launch_id"] == fake.result.launch_id
@@ -3649,12 +3650,13 @@ def test_a_journal_failure_does_not_cost_the_user_the_schedule(client, monkeypat
 
 
 def test_a_scheduled_fire_logs_the_launch_note(launch_app, monkeypatch, caplog):
-    """The scheduler tail has no caller to show a note to: `run-now` returns
-    the row dict, and the background scheduler discards the result outright.
-    A note -- above all a failed handoff-status journal, where consumption
-    reached the database but not the journal -- would otherwise vanish,
-    leaving a run that looks cleanly durable. The log line is the only
-    surface a scheduled fire has, so it belongs in `firing`."""
+    """The background scheduler discards the fire result outright, so for
+    THAT caller the log line is the only surface a note has, and it belongs
+    in `firing`. Interactive callers get the note twice over: logged here,
+    and carried in the `run-now` response body, where the panel announces
+    it -- a fired row alone reads as cleanly durable however the launch
+    actually went, consumption journal failure included. The note is
+    response-only: it is never stored on the row."""
     import logging
 
     c, store, _, fake = launch_app
@@ -3672,6 +3674,9 @@ def test_a_scheduled_fire_logs_the_launch_note(launch_app, monkeypatch, caplog):
     assert store.get_scheduled_run(jid)["status"] == "fired"
     assert "started with a note" in caplog.text
     assert "NOT journalled" in caplog.text
+    assert r.json()["note"] == ("status journal failed: OSError('disk full'); "
+                                "the consumed status was NOT journalled")
+    assert "note" not in store.get_scheduled_run(jid).keys()
 
 
 def test_running_a_schedule_now_journals_the_claim_before_firing(
@@ -3891,8 +3896,31 @@ def test_retry_refires_a_failed_schedule_with_its_handoff_still_attached(launch_
     assert new["source_handoff_id"] == hid
     assert new["status"] == "fired"
     assert new["launch_id"] == "L-retry"
+    assert new.get("note") is None  # the fake warns about nothing: no note rides along
     # The original keeps its failure: a retry is a new row, not a rewrite.
     assert store.get_scheduled_run(jid)["status"] == "failed"
+
+
+def test_retry_response_carries_the_launch_note(launch_app):
+    """The retry twin of `test_a_scheduled_fire_logs_the_launch_note`: a
+    `note` on the retried fire -- above all a failed handoff-status journal,
+    where consumption reached the database but not the journal -- must reach
+    the panel in the response body, or "✓ Retried" claims a durability the
+    write never achieved. Response-only, like `run-now`'s: never stored."""
+    c, store, _, fake = launch_app
+    jid, hid = _failed_schedule_from_a_handoff(c, store, fake)
+    fake.result = launcher.LaunchResult(
+        "L-retry-note", "started",
+        note="status journal failed: OSError('disk full'); the consumed "
+             "status was NOT journalled")
+
+    r = c.post(f"/api/schedule/{jid}/retry")
+
+    assert r.status_code == 200
+    assert r.json()["status"] == "fired"
+    assert r.json()["note"] == ("status journal failed: OSError('disk full'); "
+                                "the consumed status was NOT journalled")
+    assert "note" not in store.get_scheduled_run(r.json()["id"]).keys()
 
 
 def test_retry_recovers_an_indeterminate_job(launch_app):

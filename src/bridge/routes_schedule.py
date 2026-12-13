@@ -168,7 +168,14 @@ def build_router(
         row = store.claim_specific(id)
         if row is None:
             raise _unknown_or_conflict(id)
-        result = dict(_fire_claimed_job(store, cfg, row, launch_fn))
+        final, note = _fire_claimed_job(store, cfg, row, launch_fn)
+        result = dict(final)
+        # Response-only, like `POST /api/launch`'s `note`: the panel's
+        # run-now handler announces a warning carrying it instead of a plain
+        # "✓ Launched". Absent when the fire had nothing to warn about, so
+        # the clean body gains no key it never had; never stored on the row.
+        if note:
+            result["note"] = note
         notify()
         return result
 
@@ -210,7 +217,14 @@ def build_router(
             )
             notify()
             return dict(store.get_scheduled_run(row["id"]))
-        result = dict(_fire_claimed_job(store, cfg, row, launch_fn))
+        final, note = _fire_claimed_job(store, cfg, row, launch_fn)
+        result = dict(final)
+        # Response-only, the retry twin of `run-now`'s above: without it the
+        # panel announces a plain "✓ Retried" over a fire whose consumption
+        # journal failed. Absent when there is nothing to warn about; never
+        # stored on the row.
+        if note:
+            result["note"] = note
         notify()
         return result
 

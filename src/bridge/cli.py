@@ -545,19 +545,21 @@ def cmd_resume(args, cfg) -> int:
     # last-resort contract `handoff` applies when spooling itself fails.
     prompt = result.get("prompt") or h.get("next_prompt") or ""
     argv = result.get("argv") or []
+    if result.get("note"):
+        # Same dropped-note hole as `cmd_launch`, but here every later line
+        # is either this banner, the invalid-argv refusal below, or the exec
+        # itself -- so a consumed-but-unjournalled handoff would otherwise
+        # resume (or be refused) in total silence about the resurrection
+        # risk it now carries. Before `_execable`, so the refused path says
+        # it too: on that path nothing execs, and this stderr line is the
+        # only place the note could ever appear.
+        print(f"bridge resume: note: {result['note']}", file=sys.stderr)
     if not _execable(argv):
         print(f"bridge resume: the panel returned an argv this command will "
               f"not exec: {argv[:1]}\n"
               f"bridge resume: the handoff was already consumed, so the prompt "
               f"follows and is not lost:\n{prompt}", file=sys.stderr)
         return 1
-
-    if result.get("note"):
-        # Same dropped-note hole as `cmd_launch`, but here every later line
-        # is either this banner or the exec itself -- so a consumed-but-
-        # unjournalled handoff would otherwise resume in total silence
-        # about the resurrection risk it now carries.
-        print(f"bridge resume: note: {result['note']}", file=sys.stderr)
     summary = h.get("summary") or "no summary"
     print(f"bridge: resuming handoff {h['id']} ({summary})", file=sys.stderr)
     try:
